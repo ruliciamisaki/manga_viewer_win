@@ -16,7 +16,7 @@ unsafe extern "system" {
     fn LocalUnlock(mem: Handle) -> i32;
 }
 
-const INFO: [&[u8]; 4] = [b"00IN\0", b"RGV test plugin\0", b"*.tst\0", b"TST test image\0"];
+const INFO: [&[u8]; 4] = [b"00IN\0", b"Susie test plugin\0", b"*.tst\0", b"TST test image\0"];
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn GetPluginInfo(no: i32, buf: *mut u8, len: i32) -> i32 {

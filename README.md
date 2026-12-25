@@ -4,7 +4,7 @@
 
 - 文字認識: Tesseract.js（既定、PC 内で処理）/ Google Cloud Vision
 - 翻訳: DeepL / Google Cloud Translation（Basic）/ Gemini（話者を推定して口調を合わせる）
-- 画像形式: RGV-026 と同じ。Susie プラグインにも対応
+- 画像形式: JPEG / PNG / GIF / BMP / WebP / TIFF / HEIC / AVIF などのほか、国産の MAG / Pi / PIC。Susie プラグインにも対応
 
 使い方は [dist/README.txt](dist/README.txt)、作り方は [BUILD.txt](BUILD.txt) にあります。
 

@@ -17,7 +17,7 @@
   rgv-susie32.exe / rgv-susie64.exe   crates\rgv-susie の補助プログラム（32bit / 64bit でそれぞれ作る）
 
 ■ 中身
-  crates\rgv-*   RGV-026 のソースの写し（変更なし）
+  crates\rgv-*   画像形式・圧縮ファイル・Susie プラグインの読み込み
   crates\viewer  本体
   mtl_core       翻訳の部品と、文字認識・描画のエンジン
 

@@ -12,6 +12,4 @@ webview-data/
 /_zip/
 *.log
 
-# 元にした RGV-026 の作業フォルダ（必要な部分は crates/rgv-* にある）
-/RGV-026/
 /cross-build/isnt.o
