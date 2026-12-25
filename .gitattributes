@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+cross-build/bin/* text eol=lf
+dist/README.txt text eol=crlf
+BUILD.txt text eol=crlf
+*.gz binary

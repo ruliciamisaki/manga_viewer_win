@@ -1,0 +1,10 @@
+[package]
+name = "rgv-retro"
+description = "国産レトロ画像形式（MAG・Pi・PIC など）の読み込み"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rgv-core = { path = "../rgv-core" }

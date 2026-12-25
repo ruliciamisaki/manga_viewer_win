@@ -1,0 +1,10 @@
+[package]
+name = "rgv-susie-testplugin"
+description = "試験用の Susie プラグイン（配布しない）。*.tst を読む"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]

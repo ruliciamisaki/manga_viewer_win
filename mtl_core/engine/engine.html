@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>翻訳エンジン</title></head>
+<body>
+<script src="lib/tesseract.min.js"></script>
+<script>
+// 本体が付ける ?v=… を引き継ぎ、更新前のファイルが控えから使われるのを防ぐ
+for (const f of ['ocr.js', 'render.js', 'engine.js']) document.write(`<script src="${f}${location.search}"><\/script>`);
+</script>
+</body>
+</html>

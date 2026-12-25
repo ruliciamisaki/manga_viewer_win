@@ -1,0 +1,26 @@
+漫画翻訳ビューアのビルド
+
+■ Linux から Windows 用を作る（いまの配布版はこの方法）
+  cross-build/build.sh
+  用意するものはスクリプトの先頭に書いてある。
+
+■ Windows (MSVC) で作る
+  cargo build --release -p manga-viewer
+  ※ まだ試していない。
+
+■ 配布フォルダ「漫画翻訳ビューア」の組み立て（すべて同じ場所に置く）
+  MangaViewer.exe        上で作ったもの
+  engine\                mtl_core\engine をそのまま写す
+  README.txt, licenses\  dist\ から写す
+  pdfium.dll             pypdfium2 5.16.0（win_amd64 の wheel）に入っている pypdfium2_raw\pdfium.dll
+  WebView2Loader.dll     cargo が取得した webview2-com-sys 0.39.1 の x64\ にある
+  rgv-susie32.exe / rgv-susie64.exe   crates\rgv-susie の補助プログラム（32bit / 64bit でそれぞれ作る）
+
+■ 中身
+  crates\rgv-*   RGV-026 のソースの写し（変更なし）
+  crates\viewer  本体
+  mtl_core       翻訳の部品と、文字認識・描画のエンジン
+
+■ 試験
+  cargo test -p mtl_core -p manga-viewer
+  node mtl_core/tests/engine_test.mjs   （playwright と Chromium が必要）

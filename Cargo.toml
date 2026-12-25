@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rgv-core",
+    "crates/rgv-retro",
+    "crates/rgv-formats",
+    "crates/rgv-archive",
+    "crates/rgv-susie",
+    "crates/rgv-susie-testplugin",
+    "crates/viewer",
+    "mtl_core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# 画像の読み込みは最適化しないと実用にならないほど遅いので、開発時も部品だけは最適化する
+[profile.dev.package."*"]
+opt-level = 2

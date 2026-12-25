@@ -1,0 +1,11 @@
+# 漫画翻訳ビューア（Windows版）
+
+フォルダ・圧縮ファイル（ZIP / RAR / 7z / LZH）・PDF の漫画を表示し、セリフの翻訳を元の位置に重ねる Windows 用の画像ビューアです。Rust で書いています。
+
+- 文字認識: Tesseract.js（既定、PC 内で処理）/ Google Cloud Vision
+- 翻訳: DeepL / Google Cloud Translation（Basic）/ Gemini（話者を推定して口調を合わせる）
+- 画像形式: RGV-026 と同じ。Susie プラグインにも対応
+
+使い方は [dist/README.txt](dist/README.txt)、作り方は [BUILD.txt](BUILD.txt) にあります。
+
+**API キーについて**: キーは実行ファイルと同じ場所の `MangaViewer-settings.toml` にそのまま保存されます。このファイルは `.gitignore` で除いてあります。リポジトリに入れないでください。

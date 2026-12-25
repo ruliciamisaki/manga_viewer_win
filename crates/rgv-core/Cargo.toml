@@ -1,0 +1,9 @@
+[package]
+name = "rgv-core"
+description = "画像の共通型・読み込み部の登録一覧・縦横比補正"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

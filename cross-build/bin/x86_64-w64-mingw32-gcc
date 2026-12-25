@@ -1,0 +1,5 @@
+#!/bin/bash
+# リンク時だけ、循環参照を解決するためライブラリを末尾にまとめて足す。winpthread は必ず静的に入れる
+for a in "$@"; do case "$a" in -c|-E|-S|--version|-v|-dumpversion|-dumpmachine) exec /usr/bin/x86_64-w64-mingw32-gcc "$@";; esac; done
+a=(); for x in "$@"; do case "$x" in -lwinpthread|-lpthread) x=-l:libwinpthread.a;; esac; a+=("$x"); done
+exec /usr/bin/x86_64-w64-mingw32-gcc "${a[@]}" -Wl,-Bstatic -Wl,--start-group -lstdc++ -l:libwinpthread.a -lmingw32 -lmingwex -lgcc -lgcc_eh -lmsvcrt -lkernel32 -ladvapi32 -lole32 -loleaut32 -lshell32 -lpowrprof -Wl,--end-group

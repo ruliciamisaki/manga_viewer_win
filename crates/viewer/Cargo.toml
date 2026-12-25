@@ -1,0 +1,36 @@
+[package]
+name = "manga-viewer"
+description = "漫画翻訳ビューア本体(RGV を土台にしたもの)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "MangaViewer"
+path = "src/main.rs"
+
+[dependencies]
+rgv-core = { path = "../rgv-core" }
+rgv-retro = { path = "../rgv-retro" }
+rgv-formats = { path = "../rgv-formats" }
+rgv-archive = { path = "../rgv-archive" }
+rgv-susie = { path = "../rgv-susie" }
+mtl_core = { path = "../../mtl_core" }
+eframe = "0.38.0"
+rfd = "0.18.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+fast_image_resize = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+encoding_rs = "0.8.44"
+base64 = "0.22"
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "deflate64", "time"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+unrar = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

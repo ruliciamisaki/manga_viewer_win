@@ -1,0 +1,17 @@
+/target/
+/mtl_core/target/
+
+# APIキーがそのまま入るので、決して入れない
+MangaViewer-settings.toml
+*.env
+.env*
+
+# 組み上げた一式と、動かすとできるもの
+/漫画翻訳ビューア/
+webview-data/
+/_zip/
+*.log
+
+# 元にした RGV-026 の作業フォルダ（必要な部分は crates/rgv-* にある）
+/RGV-026/
+/cross-build/isnt.o
