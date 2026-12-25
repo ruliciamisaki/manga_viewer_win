@@ -1,4 +1,4 @@
-//! 設定画面。マウス・表示・Susie プラグインは RGV と同じ。翻訳と OCR の欄を足した。
+//! 設定画面。翻訳・OCR・マウス・表示・Susie プラグイン。
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver};

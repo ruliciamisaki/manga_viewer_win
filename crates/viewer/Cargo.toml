@@ -1,6 +1,6 @@
 [package]
 name = "manga-viewer"
-description = "漫画翻訳ビューア本体(RGV を土台にしたもの)"
+description = "漫画翻訳ビューア本体"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

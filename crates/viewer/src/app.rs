@@ -1,4 +1,4 @@
-//! 画面。RGV（RGV-026）の画面を土台に、見開き表示と翻訳を足したもの。
+//! 画面。画像の表示とページ送り、見開き表示、翻訳の重ね描き。
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -812,7 +812,7 @@ impl ViewerApp {
             let mut open = true;
             egui::Window::new("このソフトについて").open(&mut open).resizable(false).show(ctx, |ui| {
                 ui.heading(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
-                ui.label("画像・圧縮ファイル・PDF を表示し、訳文を重ねるビューア（RGV を拡張したもの）");
+                ui.label("画像・圧縮ファイル・PDF を表示し、訳文を重ねるビューア");
                 ui.separator();
                 ui.label("国産画像形式の原作者の皆様に感謝いたします。");
                 ui.label("・Pi / PIC: やなぎさわ 氏");

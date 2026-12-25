@@ -28,7 +28,8 @@ F11 / Enter        全画面（Esc で戻る）
 Ctrl+O / Ctrl+S    開く / 保存
 
 ■ 対応形式
-画像: RGV-026 と同じ（Susie プラグインも設定で指定できます）
+画像: JPEG / PNG / GIF / BMP / WebP / TIFF / HEIC / AVIF などのほか、国産の MAG / Pi / PIC
+      （Susie プラグインも設定で指定できます）
 圧縮: ZIP / RAR / 7z / LZH（cbz / cbr / cb7 を含む）
 PDF
 
