@@ -7,7 +7,7 @@ use pdfium_render::prelude::*;
 use rgv_core::RgbaImage;
 
 /// 画像にするときの長い方の辺（ピクセル）。OCR と拡大表示の両方に足りる大きさ。
-const LONG_SIDE: f32 = 2400.0;
+pub const LONG_SIDE: f32 = 2400.0;
 
 fn pdfium() -> Result<&'static Pdfium, String> {
     static LIB: OnceLock<Result<Pdfium, String>> = OnceLock::new();
@@ -34,10 +34,10 @@ pub fn page_count(path: &Path) -> Result<usize, String> {
     Ok(open(path)?.pages().len() as usize)
 }
 
-pub fn render(path: &Path, page: usize) -> Result<RgbaImage, String> {
+pub fn render(path: &Path, page: usize, long_side: f32) -> Result<RgbaImage, String> {
     let doc = open(path)?;
     let page = doc.pages().get(page as _).map_err(|e| format!("ページを読めません: {e}"))?;
-    let factor = LONG_SIDE / page.width().value.max(page.height().value).max(1.0);
+    let factor = long_side / page.width().value.max(page.height().value).max(1.0);
     let bmp = page
         .render_with_config(&PdfRenderConfig::new().scale_page_by_factor(factor))
         .map_err(|e| format!("ページを画像にできません: {e}"))?;

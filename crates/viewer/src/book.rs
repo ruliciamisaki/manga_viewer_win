@@ -39,6 +39,17 @@ pub enum Container {
     Pdf(PathBuf),
 }
 
+/// 何を開いたか。ファイル一覧に出す場所を決める。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// フォルダの中の画像
+    Folder(PathBuf),
+    /// 圧縮ファイル・PDF
+    Archive(PathBuf),
+    /// 選んで開いた何枚かの画像
+    Loose,
+}
+
 pub struct Book {
     pub pages: Vec<Page>,
     /// 最初に表示するページ
@@ -46,13 +57,18 @@ pub struct Book {
     pub container: std::sync::Arc<Container>,
     /// 圧縮ファイル・PDF の名前（タイトルに出す）
     pub title: Option<String>,
+    pub place: Place,
     sortable: bool,
 }
 
 impl Book {
-    fn new(pages: Vec<Page>, container: Container, title: Option<String>) -> Self {
+    fn new(pages: Vec<Page>, container: Container, place: Place) -> Self {
+        let title = match &place {
+            Place::Archive(p) => Some(file_name(p)),
+            _ => None,
+        };
         let sortable = !matches!(container, Container::Pdf(_));
-        Self { pages, start: 0, container: std::sync::Arc::new(container), title, sortable }
+        Self { pages, start: 0, container: std::sync::Arc::new(container), title, place, sortable }
     }
 
     /// 並べ替えて、`current` にあったページの新しい位置を返す。PDF はページ順のまま。
@@ -66,13 +82,15 @@ impl Book {
     }
 }
 
+pub const NO_IMAGES: &str = "表示できる画像がありません。";
+
 /// 開いたもの（ドロップ・ファイルを開く）から一覧を作る。時間がかかることがあるので別スレッドで呼ぶ。
 pub fn open(paths: &[PathBuf], exts: &HashSet<String>, order: SortOrder) -> Result<Book, String> {
     let is_image = |n: &str| ext_of(n).is_some_and(|e| exts.contains(&e));
     let (dirs, files): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| p.is_dir());
 
     let mut book = match (dirs.as_slice(), files.as_slice()) {
-        ([dir], []) => Book::new(list_dir(dir, &is_image)?, Container::Files, None),
+        ([dir], []) => Book::new(list_dir(dir, &is_image)?, Container::Files, Place::Folder(dir.to_path_buf())),
         ([], [file]) => open_file(file, &is_image, order)?,
         ([_, ..], []) => return Err("複数のフォルダは一度に開けません。".into()),
         ([_, ..], _) => return Err("フォルダとファイルは一度に開けません。".into()),
@@ -80,11 +98,11 @@ pub fn open(paths: &[PathBuf], exts: &HashSet<String>, order: SortOrder) -> Resu
             if files.iter().any(|f| kind_of(f).is_some()) {
                 return Err("圧縮ファイルと PDF は 1 つずつ開いてください。".into());
             }
-            Book::new(files.iter().map(|f| file_page(f)).collect(), Container::Files, None)
+            Book::new(files.iter().map(|f| file_page(f)).collect(), Container::Files, Place::Loose)
         }
     };
     if book.pages.is_empty() {
-        return Err("表示できる画像がありません。".into());
+        return Err(NO_IMAGES.into());
     }
     let start = book.pages.get(book.start).map(|p| p.source.clone());
     book.sort(order, 0);
@@ -130,18 +148,18 @@ fn kind_of(path: &Path) -> Option<Kind> {
 fn open_file(file: &Path, is_image: &dyn Fn(&str) -> bool, order: SortOrder) -> Result<Book, String> {
     let name = file_name(file);
     let fail = |e: String| format!("{name} を開けません: {e}");
-    let title = Some(name.clone());
+    let place = Place::Archive(file.to_path_buf());
     match kind_of(file) {
         Some(Kind::Pdf) => {
             let n = crate::pdf::page_count(file).map_err(fail)?;
             let pages = (0..n)
                 .map(|i| Page { source: PageSource::Pdf(i), entry: plain(format!("{}ページ", i + 1), None) })
                 .collect();
-            Ok(Book::new(pages, Container::Pdf(file.to_path_buf()), title))
+            Ok(Book::new(pages, Container::Pdf(file.to_path_buf()), place))
         }
         Some(Kind::Zip) => {
             let (pages, container) = open_zip(file, is_image).map_err(fail)?;
-            Ok(Book::new(pages, container, title))
+            Ok(Book::new(pages, container, place))
         }
         Some(kind) => {
             let (archive, times) = match kind {
@@ -163,18 +181,19 @@ fn open_file(file: &Path, is_image: &dyn Fn(&str) -> bool, order: SortOrder) -> 
                     entry: plain(e.path.clone(), times.get(i).copied().flatten()),
                 })
                 .collect();
-            Ok(Book::new(pages, Container::Memory(archive), title))
+            Ok(Book::new(pages, Container::Memory(archive), place))
         }
         None => {
             // 1 つの画像: そのファイルがあったフォルダが対象。開いたファイルから。
-            let mut pages = list_dir(file.parent().unwrap_or(Path::new(".")), is_image)?;
+            let dir = file.parent().unwrap_or(Path::new("."));
+            let mut pages = list_dir(dir, is_image)?;
             let here = PageSource::File(file.to_path_buf());
             if !pages.iter().any(|p| p.source == here) {
                 pages.push(file_page(file));
             }
             pages.sort_by(|a, b| compare(&a.entry, &b.entry, order));
             let start = pages.iter().position(|p| p.source == here).unwrap_or(0);
-            let mut book = Book::new(pages, Container::Files, None);
+            let mut book = Book::new(pages, Container::Files, Place::Folder(dir.to_path_buf()));
             book.start = start;
             Ok(book)
         }
@@ -299,7 +318,7 @@ pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn ext_of(name: &str) -> Option<String> {
+pub fn ext_of(name: &str) -> Option<String> {
     name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())
 }
 

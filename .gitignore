@@ -2,13 +2,14 @@
 /mtl_core/target/
 
 # APIキーがそのまま入るので、決して入れない
-MangaViewer-settings.toml
+MangaViewer-settings*.toml
 *.env
 .env*
 
 # 組み上げた一式と、動かすとできるもの
 /漫画翻訳ビューア/
 webview-data/
+thumbnail-cache/
 /_zip/
 *.log
 

@@ -1,7 +1,7 @@
 //! 画面。画像の表示とページ送り、見開き表示、翻訳の重ね描き。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,12 +12,15 @@ use mtl_core::spread::{self, Binding, MouseButton, PageMode, Turn, View};
 use rgv_core::{Decoded, RgbaImage};
 use rgv_formats::save::{ImageStats, SaveFormat};
 
-use crate::book::{self, Book, Page, PageSource, ARCHIVE_EXTS};
+use crate::book::{self, Book, Container, Page, PageSource, Place, ARCHIVE_EXTS};
+use crate::files::{self, FileList};
 use crate::layer::Layer;
-use crate::loader::{Loader, Request};
+use crate::loader::{Decoders, Loader, Request};
 use crate::plugins::{self, Plugins};
-use crate::settings::{OcrEngine, ScaleMode, Settings};
+use crate::save;
+use crate::settings::{BulkFormat, OcrEngine, ScaleMode, Settings};
 use crate::settings_ui::{Builtin, SettingsWindow};
+use crate::thumbs::Thumbs;
 use crate::translate::{self, Input, Translator};
 use crate::APP_NAME;
 
@@ -58,12 +61,34 @@ struct SaveDialog {
     format: SaveFormat,
 }
 
+/// 翻訳済画像を一括保存する前の確認。
+struct BulkDialog {
+    items: Vec<save::Item>,
+    /// 選ばれているが、訳文が無いもの
+    untranslated: usize,
+    /// 保存先。None なら元の画像と同じ場所
+    dir: Option<PathBuf>,
+    overwrite: bool,
+}
+
+struct BulkJob {
+    rx: Receiver<save::Event>,
+    done: usize,
+    total: usize,
+}
+
 pub struct ViewerApp {
     settings: Settings,
     saved: Settings,
     loader: Loader,
+    decoders: Decoders,
     extensions: HashSet<String>,
     opening: Option<Receiver<Result<Book, String>>>,
+    files: FileList,
+    thumbs: Thumbs,
+    /// ファイル一覧の画面上の位置。ここへのドロップは受け付けない
+    files_rect: Option<Rect>,
+    focused: bool,
     book: Option<Book>,
     book_id: u64,
     /// 今のページ（組の先頭とは限らない）
@@ -85,6 +110,8 @@ pub struct ViewerApp {
     settings_window: SettingsWindow,
     show_about: bool,
     save_dialog: Option<SaveDialog>,
+    bulk_dialog: Option<BulkDialog>,
+    bulk_job: Option<BulkJob>,
     last_title: String,
     plugins: Plugins,
     /// 内蔵の読み込み部 (id, 表示名, 拡張子)。設定画面の優先順位に使う。
@@ -97,6 +124,11 @@ impl ViewerApp {
         let settings = Settings::load();
         let builtin = plugins::builtin_registry().decoders().map(|d| (d.id(), d.name(), d.extensions())).collect();
         let mut app = Self {
+            files: FileList::default(),
+            thumbs: Thumbs::new(&cc.egui_ctx, settings.thumb_cache_mb),
+            files_rect: None,
+            focused: true,
+            decoders: Decoders::default(),
             saved: settings.clone(),
             settings,
             loader: Loader::new(&cc.egui_ctx),
@@ -118,6 +150,8 @@ impl ViewerApp {
             settings_window: SettingsWindow::default(),
             show_about: false,
             save_dialog: None,
+            bulk_dialog: None,
+            bulk_job: None,
             last_title: String::new(),
             plugins: Plugins::new(),
             builtin,
@@ -134,7 +168,10 @@ impl ViewerApp {
     fn rebuild_registry(&mut self) {
         let registry = self.plugins.registry(&self.settings);
         self.extensions = registry.decoders().flat_map(|d| d.extensions().iter().map(|e| e.to_string())).collect();
-        self.loader.set_registry(registry, self.settings.plugin_first_formats.iter().cloned().collect());
+        self.decoders = (Arc::new(registry), Arc::new(self.settings.plugin_first_formats.iter().cloned().collect()));
+        self.loader.set_decoders(self.decoders.clone());
+        self.thumbs.set_decoders(self.decoders.clone());
+        self.files.refresh(&self.extensions, self.settings.sort);
         // 読めなかったページは、新しいプラグインで読み直してみる
         self.images.retain(|_, r| r.is_ok());
         self.request_pages();
@@ -146,6 +183,12 @@ impl ViewerApp {
         let (tx, rx) = channel();
         let (exts, order, ctx) = (self.extensions.clone(), self.settings.sort, ctx.clone());
         self.opening = Some(rx);
+        // フォルダは、画像が 1 枚も無くても一覧で中をたどれるようにする
+        if let [dir] = &*paths {
+            if dir.is_dir() {
+                self.files.go(dir.clone(), &self.extensions, self.settings.sort);
+            }
+        }
         std::thread::spawn(move || {
             let _ = tx.send(book::open(&paths, &exts, order));
             ctx.request_repaint();
@@ -160,14 +203,28 @@ impl ViewerApp {
                     self.translator.cancel();
                     self.translator.forget_characters();
                     self.images.clear();
-                    self.overlays.clear();
+                    // 画像ファイルの訳文は、別のフォルダへ移っても残しておく。圧縮ファイルの中身は番号で覚えているので捨てる
+                    self.overlays.retain(|s, _| matches!(s, PageSource::File(_)));
+                    self.files.follow_book(&b, &self.extensions, self.settings.sort);
                     self.displayed = None;
                     self.book_id += 1;
                     self.current = b.start;
                     self.book = Some(b);
                     self.page_changed();
                 }
+                Err(e) if e == book::NO_IMAGES && self.settings.show_files => {}
                 Err(e) => self.notice = Some(e),
+            }
+        }
+        while let Some(ev) = self.bulk_job.as_ref().and_then(|j| j.rx.try_recv().ok()) {
+            match (ev, &mut self.bulk_job) {
+                (save::Event::Progress(n), Some(j)) => j.done = n,
+                (save::Event::Done(r), _) => {
+                    self.bulk_job = None;
+                    self.notice = Some(report(&r));
+                    self.files.refresh(&self.extensions, self.settings.sort);
+                }
+                _ => {}
             }
         }
         while let Some(l) = self.loader.poll() {
@@ -231,6 +288,9 @@ impl ViewerApp {
         self.translator.cancel();
         self.show_original = false;
         self.want_translate = self.settings.auto_translate.then_some(false);
+        if let Some(p) = self.page(self.current).map(|p| p.source.clone()) {
+            self.files.follow_page(&p);
+        }
         self.request_pages();
     }
 
@@ -378,8 +438,8 @@ impl ViewerApp {
             return;
         }
         let (old, new) = (std::mem::replace(&mut self.saved, self.settings.clone()), &self.settings);
-        let retranslate = (old.translate_api, &old.gemini_model, &old.source_lang, &old.target_lang, old.ocr_engine, old.vertical_ja)
-            != (new.translate_api, &new.gemini_model, &new.source_lang, &new.target_lang, new.ocr_engine, new.vertical_ja);
+        let retranslate = (old.translate_api, old.model(), &old.source_lang, &old.target_lang, old.ocr_engine, old.vertical_ja)
+            != (new.translate_api, new.model(), &new.source_lang, &new.target_lang, new.ocr_engine, new.vertical_ja);
         let restyle = (&old.font_family, old.fill_opacity) != (&new.font_family, new.fill_opacity);
         let auto_on = new.auto_translate && !old.auto_translate;
         if let Err(e) = new.save() {
@@ -388,6 +448,9 @@ impl ViewerApp {
         if retranslate || restyle {
             self.translator.cancel();
             self.overlays.clear();
+        }
+        if old.thumb_cache_mb != new.thumb_cache_mb {
+            self.thumbs.set_limit(new.thumb_cache_mb);
         }
         if auto_on || (retranslate && self.settings.auto_translate) {
             self.want_translate = Some(auto_on);
@@ -398,6 +461,9 @@ impl ViewerApp {
         if old.sort != self.settings.sort {
             if let Some(b) = &mut self.book {
                 self.current = b.sort(self.settings.sort, self.current);
+            }
+            self.files.resort(self.book.as_ref(), self.settings.sort);
+            if self.book.is_some() {
                 // ページ番号が変わるので、表示中の組も決め直す
                 self.displayed = None;
                 self.page_changed();
@@ -455,13 +521,7 @@ impl ViewerApp {
 
     fn do_save(&mut self, format: SaveFormat) {
         let Some((page, img)) = self.current_decoded() else { return };
-        let stem = page
-            .entry
-            .name
-            .rsplit(['/', '\\'])
-            .next()
-            .and_then(|n| n.rsplit_once('.').map(|(s, _)| s).or(Some(n)))
-            .unwrap_or("image");
+        let (stem, _) = save::split_name(page, self.book.as_ref().and_then(|b| b.title.as_deref()));
         let mut dlg = rfd::FileDialog::new()
             .set_file_name(format!("{stem}.{}", format.extension()))
             .add_filter(format.name(), &[format.extension()]);
@@ -478,6 +538,220 @@ impl ViewerApp {
             Ok(()) => format!("{} に保存しました。", path.display()),
             Err(e) => format!("保存できませんでした: {e}"),
         });
+    }
+
+    // ---- 翻訳済画像の保存 ----
+
+    /// 表示中のページのうち、訳文のあるもの。
+    fn translated_pages(&self) -> Vec<usize> {
+        let has = |i: &usize| self.page(*i).is_some_and(|p| matches!(self.overlays.get(&p.source), Some(Overlay::Text { .. })));
+        self.displayed.iter().flat_map(|v| v.pages()).filter(has).collect()
+    }
+
+    /// 表示中の翻訳済みのページを、名前を付けて保存する。2 ページとも翻訳済みなら 1 枚ずつ尋ねる。
+    fn save_translated(&mut self) {
+        let mut messages = Vec::new();
+        for i in self.translated_pages() {
+            let Some(page) = self.page(i) else { continue };
+            let (Some(Ok(shown)), Some(Overlay::Text { png, .. })) = (self.images.get(&page.source), self.overlays.get(&page.source)) else { continue };
+            let (stem, ext) = save::split_name(page, self.book.as_ref().and_then(|b| b.title.as_deref()));
+            let ext = save::format_of(&ext).map_or("png".to_string(), |_| ext.to_lowercase());
+            let mut kinds = vec![("PNG", "png"), ("JPEG", "jpg"), ("WebP（可逆）", "webp"), ("BMP", "bmp"), ("TIFF", "tif")];
+            // 元と同じ形式を先頭に置く（初めに選ばれる）
+            kinds.sort_by_key(|(_, e)| save::format_of(e) != save::format_of(&ext));
+            let mut dlg = rfd::FileDialog::new().set_file_name(format!("{stem}{}.{ext}", self.settings.save_suffix));
+            for (name, e) in kinds {
+                dlg = dlg.add_filter(name, &[e]);
+            }
+            if let Some(dir) = self.home_dir(page) {
+                dlg = dlg.set_directory(dir);
+            }
+            let Some(mut path) = dlg.save_file() else { continue };
+            // 上書きの確認は保存の画面が済ませている。拡張子をこちらで足したときだけは、確認していない名前になる
+            let mut confirmed = true;
+            let format = path.extension().and_then(|e| save::format_of(&e.to_string_lossy())).unwrap_or_else(|| {
+                path.as_mut_os_string().push(".png");
+                confirmed = false;
+                SaveFormat::Png
+            });
+            let result = translate::decode_overlay(png)
+                .and_then(|o| save::compose(&shown.image, &o))
+                .ok_or_else(|| "訳文を重ねられません".to_string())
+                .and_then(|img| save::write(&img, format, &path, confirmed));
+            messages.push(match result {
+                Ok(()) => format!("{} に保存しました。", path.display()),
+                Err(e) => format!("保存できませんでした: {e}"),
+            });
+        }
+        if !messages.is_empty() {
+            self.notice = Some(messages.join("\n"));
+            self.files.refresh(&self.extensions, self.settings.sort);
+        }
+    }
+
+    /// そのページの画像、または入っている圧縮ファイル・PDF のあるフォルダ。
+    fn home_dir(&self, page: &Page) -> Option<PathBuf> {
+        let file = match (&page.source, self.book.as_ref().map(|b| &b.place)) {
+            (PageSource::File(p), _) | (_, Some(Place::Archive(p))) => p,
+            _ => return None,
+        };
+        file.parent().map(Path::to_path_buf)
+    }
+
+    /// ファイル一覧で選ばれている画像のうち、翻訳済みのものを保存する準備をする。
+    fn start_bulk_save(&mut self) {
+        let (pages, container, place) = self.files.selected_images();
+        // 今の本と違う圧縮ファイルの一覧が残っていることはないが、番号の取り違えは防いでおく
+        let same_book = self.book.as_ref().is_some_and(|b| Some(&b.place) == place);
+        let archive = match place {
+            Some(Place::Archive(p)) => Some(p.clone()),
+            _ => None,
+        };
+        let container = container.unwrap_or_else(|| Arc::new(Container::Files));
+        let total = pages.len();
+        let items: Vec<save::Item> = pages
+            .into_iter()
+            .filter_map(|page| {
+                let Some(Overlay::Text { png, .. }) = self.overlays.get(&page.source) else { return None };
+                let file = match &page.source {
+                    PageSource::File(p) => p,
+                    _ if same_book => archive.as_ref()?,
+                    _ => return None,
+                };
+                let dir = file.parent()?.to_path_buf();
+                let book = archive.as_deref().map(book::file_name);
+                Some(save::Item { overlay: png.clone(), dir, book, container: container.clone(), page })
+            })
+            .collect();
+        if items.is_empty() {
+            self.settings.show_files = true;
+            self.notice = Some(
+                "左のファイル一覧で、翻訳済みの画像（「訳」の印が付いたもの）を選んでください。\n\
+                 Ctrl を押しながらのクリックで 1 枚ずつ、Shift で範囲、一覧の上で Ctrl+A を押すとすべて選べます。"
+                    .into(),
+            );
+            return;
+        }
+        self.bulk_dialog = Some(BulkDialog { untranslated: total - items.len(), items, dir: None, overwrite: false });
+    }
+
+    fn bulk_window(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = &mut self.bulk_dialog else { return };
+        let s = &mut self.settings;
+        let (mut open, mut go) = (true, false);
+        let window = egui::Window::new("翻訳済画像を一括保存").open(&mut open).collapsible(false).resizable(false);
+        window.pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(format!("{} 枚を保存します。", dlg.items.len()));
+            if dlg.untranslated > 0 {
+                ui.weak(format!("選んだうち {} 枚は、翻訳していないか文字が無いため除きます。", dlg.untranslated));
+            }
+            ui.add_space(6.0);
+            egui::Grid::new("bulk").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("名前の後ろに付ける文字");
+                ui.add(egui::TextEdit::singleline(&mut s.save_suffix).desired_width(200.0));
+                ui.end_row();
+                ui.label("形式");
+                ui.horizontal(|ui| {
+                    for f in BulkFormat::ALL {
+                        ui.radio_value(&mut s.bulk_format, f, f.label());
+                    }
+                });
+                ui.end_row();
+                ui.label("保存先");
+                ui.horizontal(|ui| {
+                    let text = match &dlg.dir {
+                        Some(d) => d.display().to_string(),
+                        None if dlg.items[0].book.is_some() => dlg.items[0].dir.display().to_string(),
+                        None => "元の画像と同じ場所".into(),
+                    };
+                    if ui.button("変更…").clicked() {
+                        if let Some(d) = rfd::FileDialog::new().set_directory(&dlg.items[0].dir).pick_folder() {
+                            dlg.dir = Some(d);
+                        }
+                    }
+                    ui.add(egui::Label::new(&text).truncate()).on_hover_text(&text);
+                });
+                ui.end_row();
+            });
+            ui.checkbox(&mut dlg.overwrite, "同じ名前のファイルがあれば上書きする");
+            let (stem, ext) = save::split_name(&dlg.items[0].page, dlg.items[0].book.as_deref());
+            let ext = match s.bulk_format {
+                BulkFormat::Same if save::format_of(&ext).is_some() => ext,
+                BulkFormat::Jpeg => "jpg".into(),
+                _ => "png".into(),
+            };
+            ui.add(egui::Label::new(egui::RichText::new(format!("例: {stem}{}.{ext}", s.save_suffix)).weak()).truncate());
+            let bad = save::bad_char(&s.save_suffix);
+            if let Some(c) = bad {
+                ui.colored_label(Color32::from_rgb(230, 90, 90), format!("「{c}」はファイル名に使えません。"));
+            }
+            ui.add_space(6.0);
+            go = ui.add_enabled(bad.is_none(), egui::Button::new("保存")).clicked();
+        });
+        if go {
+            let Some(dlg) = self.bulk_dialog.take() else { return };
+            let mut items = dlg.items;
+            if let Some(d) = &dlg.dir {
+                items.iter_mut().for_each(|i| i.dir = d.clone());
+            }
+            let s = &self.settings;
+            let o = save::Options { suffix: s.save_suffix.clone(), format: s.bulk_format, overwrite: dlg.overwrite };
+            let total = items.len();
+            let rx = save::start(items, o, self.decoders.clone(), ctx.clone());
+            self.bulk_job = Some(BulkJob { rx, done: 0, total });
+        } else if !open {
+            self.bulk_dialog = None;
+        }
+    }
+
+    // ---- ファイル一覧 ----
+
+    fn file_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let shown: Vec<PageSource> = self.target().iter().flat_map(|v| v.pages()).filter_map(|i| Some(self.page(i)?.source.clone())).collect();
+        let mut view = self.settings.file_view;
+        let overlays = &self.overlays;
+        let mut cx = files::Context {
+            view: &mut view,
+            thumbs: &mut self.thumbs,
+            extensions: &self.extensions,
+            sort: self.settings.sort,
+            current: &|s| shown.contains(s),
+            translated: &|s| matches!(overlays.get(s), Some(Overlay::Text { .. })),
+        };
+        let list = &mut self.files;
+        let r = egui::Panel::left("files")
+            .resizable(true)
+            .default_size(self.settings.files_width)
+            .size_range(160.0..=700.0)
+            .show(ui, |ui| list.show(ui, &mut cx));
+        self.settings.file_view = view;
+        self.files_rect = Some(r.response.rect);
+        let width = r.response.rect.width();
+        // 幅を変えている最中は、設定を書き込まない
+        if (width - self.settings.files_width).abs() > 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+            self.settings.files_width = width.round();
+        }
+        match r.inner {
+            Some(files::Action::Show(source)) => {
+                let at = self.book.as_ref().and_then(|b| b.pages.iter().position(|p| p.source == source));
+                match (at, source) {
+                    (Some(i), _) if i != self.current => {
+                        self.current = i;
+                        self.page_changed();
+                    }
+                    (None, PageSource::File(p)) => self.open(vec![p], ctx),
+                    _ => {}
+                }
+            }
+            Some(files::Action::Open(p)) => self.open(vec![p], ctx),
+            None => {}
+        }
+    }
+
+    /// ファイル一覧の上に落とされたか。
+    fn dropped_on_files(&self, ctx: &egui::Context) -> bool {
+        self.files_rect.is_some_and(|r| cursor(ctx).is_some_and(|p| r.contains(p)))
     }
 
     fn toggle_fullscreen(&self, ctx: &egui::Context) {
@@ -501,6 +775,16 @@ impl ViewerApp {
                 if ui.add_enabled(self.current_decoded().is_some(), egui::Button::new("名前を付けて保存…")).clicked() {
                     ui.close();
                     self.start_save();
+                }
+                ui.separator();
+                if ui.add_enabled(!self.translated_pages().is_empty(), egui::Button::new("翻訳済画像を保存…")).clicked() {
+                    ui.close();
+                    self.save_translated();
+                }
+                let any = self.bulk_job.is_none() && self.overlays.values().any(|o| matches!(o, Overlay::Text { .. }));
+                if ui.add_enabled(any, egui::Button::new("翻訳済画像を一括保存…")).clicked() {
+                    ui.close();
+                    self.start_bulk_save();
                 }
                 ui.separator();
                 if ui.button("終了").clicked() {
@@ -528,6 +812,9 @@ impl ViewerApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            let tip = if self.settings.show_files { "ファイル一覧をしまう" } else { "ファイル一覧を出す" };
+            files::toggle_button(ui, &mut self.settings.show_files).on_hover_text(tip);
+            ui.separator();
             let has = self.count() > 0;
             let buttons = [
                 ("◀◀", "先頭のページへ", Nav::First),
@@ -574,6 +861,11 @@ impl ViewerApp {
             if self.opening.is_some() || self.displayed != self.target() {
                 ui.spinner();
                 ui.label("読み込み中…");
+            }
+            if let Some(j) = &self.bulk_job {
+                ui.spinner();
+                ui.label(format!("保存中… {}/{}", j.done, j.total));
+                ui.separator();
             }
             if let Some(note) = self.translator.note(&self.settings) {
                 ui.colored_label(Color32::from_rgb(230, 160, 60), note);
@@ -790,9 +1082,11 @@ impl ViewerApp {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
-        if self.settings_window.show(ctx, &mut self.settings, &mut self.plugins, &self.builtin) {
+        if self.settings_window.show(ctx, &mut self.settings, &mut self.plugins, &self.builtin, &self.thumbs) {
             self.rebuild_registry();
         }
+
+        self.bulk_window(ctx);
 
         if let Some(n) = self.notice.clone() {
             egui::Window::new("お知らせ")
@@ -903,11 +1197,18 @@ impl eframe::App for ViewerApp {
         let ctx = &ctx;
         // ドラッグ＆ドロップ
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && !self.dropped_on_files(ctx) {
             self.open(dropped, ctx);
         }
+        // ほかのソフトから戻ったら、ファイルが増減しているかもしれないので読み直す
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focused && self.settings.show_files {
+            self.files.refresh(&self.extensions, self.settings.sort);
+        }
+        self.focused = focused;
 
         self.receive();
+        self.thumbs.receive(ctx);
         self.keyboard(ctx);
 
         // ダブルクリックでなかったと判った 1 回のクリック
@@ -932,6 +1233,10 @@ impl eframe::App for ViewerApp {
             });
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
+        self.files_rect = None;
+        if !fullscreen && self.settings.show_files {
+            self.file_panel(ui, ctx);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(ui, |ui| self.view(ui, ctx, fullscreen));
@@ -943,6 +1248,33 @@ impl eframe::App for ViewerApp {
             ctx.request_repaint();
         }
     }
+}
+
+/// 一括保存の結果。
+fn report(r: &save::Report) -> String {
+    let mut lines = vec![format!("{} 枚を保存しました。", r.saved)];
+    if r.existing > 0 {
+        lines.push(format!("同じ名前のファイルがあったため、{} 枚は保存しませんでした。", r.existing));
+    }
+    if !r.failed.is_empty() {
+        lines.push(format!("{} 枚は保存できませんでした。", r.failed.len()));
+        lines.extend(r.failed.iter().take(5).map(|f| format!("・{f}")));
+    }
+    lines.join("\n")
+}
+
+/// マウスの位置。外からドラッグしている間は画面に位置が伝わらないので、Windows に直接尋ねる。
+#[cfg(windows)]
+fn cursor(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    // SAFETY: 書き込み先は有効な POINT
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    Some((egui::vec2(p.x as f32, p.y as f32) / ctx.pixels_per_point() - window.min.to_vec2()).to_pos2())
+}
+#[cfg(not(windows))]
+fn cursor(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|i| i.pointer.latest_pos())
 }
 
 /// プルダウン。

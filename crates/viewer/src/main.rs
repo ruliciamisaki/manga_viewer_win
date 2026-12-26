@@ -3,13 +3,16 @@
 mod app;
 mod book;
 mod engine;
+mod files;
 mod fonts;
 mod layer;
 mod loader;
 mod pdf;
 mod plugins;
+mod save;
 mod settings;
 mod settings_ui;
+mod thumbs;
 mod translate;
 
 use eframe::egui;

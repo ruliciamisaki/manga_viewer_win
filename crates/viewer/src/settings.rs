@@ -73,16 +73,73 @@ pub enum TranslateApi {
     DeepL,
     Google,
     Gemini,
+    OpenAi,
+    Claude,
 }
 
 impl TranslateApi {
-    pub const ALL: [TranslateApi; 3] = [Self::DeepL, Self::Google, Self::Gemini];
+    /// 文ごとに訳すもの
+    pub const PLAIN: [TranslateApi; 2] = [Self::DeepL, Self::Google];
+    /// 話者識別翻訳（ページの画像を見て、話している人物に口調を合わせる）
+    pub const SPEAKER: [TranslateApi; 3] = [Self::Gemini, Self::OpenAi, Self::Claude];
+
+    pub fn is_speaker(self) -> bool {
+        Self::SPEAKER.contains(&self)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::DeepL => "DeepL",
             Self::Google => "Google Cloud Translation（Basic）",
-            Self::Gemini => "Gemini（話者に合わせた口調）",
+            Self::Gemini => "Gemini",
+            Self::OpenAi => "OpenAI（ChatGPT）",
+            Self::Claude => "Claude",
+        }
+    }
+}
+
+/// ファイル一覧の表示形式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FileView {
+    /// 大きなサムネイルの下にファイル名
+    #[default]
+    Thumbnails,
+    /// 小さなサムネイルの右にファイル名
+    List,
+    /// ファイル名のみ
+    Names,
+}
+
+impl FileView {
+    pub const ALL: [FileView; 3] = [Self::Thumbnails, Self::List, Self::Names];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Thumbnails => "サムネイル表示",
+            Self::List => "一覧表示",
+            Self::Names => "ファイル名表示",
+        }
+    }
+}
+
+/// 翻訳済画像を一括保存するときの形式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BulkFormat {
+    /// 元の画像と同じ（保存できない形式なら PNG）
+    #[default]
+    Same,
+    Png,
+    Jpeg,
+}
+
+impl BulkFormat {
+    pub const ALL: [BulkFormat; 3] = [Self::Same, Self::Png, Self::Jpeg];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Same => "元と同じ",
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
         }
     }
 }
@@ -116,6 +173,10 @@ pub struct Settings {
     pub google_key: String,
     pub gemini_key: String,
     pub gemini_model: String,
+    pub openai_key: String,
+    pub openai_model: String,
+    pub claude_key: String,
+    pub claude_model: String,
     /// 翻訳元（DeepL のコード。"AUTO" は自動判別）
     pub source_lang: String,
     pub target_lang: String,
@@ -126,6 +187,16 @@ pub struct Settings {
     pub font_family: String,
     /// 元の文字を消す塗りの不透明度
     pub fill_opacity: f32,
+
+    /// ファイル一覧を開いておく
+    pub show_files: bool,
+    pub file_view: FileView,
+    pub files_width: f32,
+    /// サムネイルを PC に残しておく量の上限（MB）。0 なら残さない
+    pub thumb_cache_mb: u32,
+    /// 翻訳済画像の名前の後ろに付ける文字
+    pub save_suffix: String,
+    pub bulk_format: BulkFormat,
 
     // TOML では表（テーブル）を最後に置く必要がある
     pub sort: SortOrder,
@@ -151,6 +222,10 @@ impl Default for Settings {
             google_key: String::new(),
             gemini_key: String::new(),
             gemini_model: mtl_core::gemini::MODELS[0].0.into(),
+            openai_key: String::new(),
+            openai_model: mtl_core::openai::MODELS[0].0.into(),
+            claude_key: String::new(),
+            claude_model: mtl_core::claude::MODELS[0].0.into(),
             source_lang: "EN".into(),
             target_lang: "JA".into(),
             ocr_engine: OcrEngine::default(),
@@ -158,6 +233,12 @@ impl Default for Settings {
             vertical_ja: true,
             font_family: "\"Yu Gothic UI\", \"Meiryo\", \"Segoe UI\", sans-serif".into(),
             fill_opacity: 1.0,
+            show_files: true,
+            file_view: FileView::default(),
+            files_width: 230.0,
+            thumb_cache_mb: 300,
+            save_suffix: "_翻訳".into(),
+            bulk_format: BulkFormat::default(),
             sort: SortOrder::default(),
         }
     }
@@ -170,6 +251,28 @@ impl Settings {
             TranslateApi::DeepL => &self.deepl_key,
             TranslateApi::Google => &self.google_key,
             TranslateApi::Gemini => &self.gemini_key,
+            TranslateApi::OpenAi => &self.openai_key,
+            TranslateApi::Claude => &self.claude_key,
+        }
+    }
+
+    pub fn translate_key_mut(&mut self) -> &mut String {
+        match self.translate_api {
+            TranslateApi::DeepL => &mut self.deepl_key,
+            TranslateApi::Google => &mut self.google_key,
+            TranslateApi::Gemini => &mut self.gemini_key,
+            TranslateApi::OpenAi => &mut self.openai_key,
+            TranslateApi::Claude => &mut self.claude_key,
+        }
+    }
+
+    /// 話者識別翻訳で選んでいるモデル。ほかの翻訳では空
+    pub fn model(&self) -> &str {
+        match self.translate_api {
+            TranslateApi::Gemini => &self.gemini_model,
+            TranslateApi::OpenAi => &self.openai_model,
+            TranslateApi::Claude => &self.claude_model,
+            _ => "",
         }
     }
 
@@ -178,10 +281,12 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        let Ok(text) = std::fs::read_to_string(Self::path()) else { return Self::default() };
+        toml::from_str(&text).unwrap_or_else(|_| {
+            // 読めない設定（新しい版で保存したものなど）を上書きして、APIキーまで失わないように控えを取る
+            let _ = std::fs::copy(Self::path(), crate::exe_dir().join("MangaViewer-settings.bak.toml"));
+            Self::default()
+        })
     }
 
     /// 保存する。書けなければ理由を返す（書き込み禁止の場所に置かれた場合など）。
