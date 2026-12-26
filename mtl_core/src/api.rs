@@ -180,8 +180,8 @@ impl From<String> for ApiError {
     }
 }
 
-/// 応答を読み、エラーなら理由を日本語で返す。`service` は文に出すサービス名
-pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, ApiError> {
+/// 応答の番号・本文・JSON を取り出す。つながらない・時間切れはここでエラーにする。`service` は文に出すサービス名
+pub(crate) fn receive(service: &str, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String, Value), ApiError> {
     let lost = |what: &str, e: ureq::Error| match e {
         ureq::Error::Timeout(_) => {
             ApiError { message: format!("{service}: 時間内に応答がありませんでした。混み合っているようです"), unavailable: true }
@@ -191,7 +191,18 @@ pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::
     let mut res = res.map_err(|e| lost("に接続できません", e))?;
     let status = res.status().as_u16();
     let text = res.body_mut().read_to_string().map_err(|e| lost("の応答を読めません", e))?;
-    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let v = serde_json::from_str(&text).unwrap_or_default();
+    Ok((status, text, v))
+}
+
+/// 相手の混雑
+pub(crate) fn busy(service: &str, status: u16) -> ApiError {
+    ApiError { message: format!("{service}: 混み合っています。少し待ってからお試しください（HTTP {status}）"), unavailable: true }
+}
+
+/// Google の応答を読み、エラーなら理由を日本語で返す。
+pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, ApiError> {
+    let (status, text, v) = receive(service, res)?;
     if status == 200 {
         return Ok(v);
     }
@@ -208,7 +219,7 @@ pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::
     } else if let Some(s) = (status == 429).then(|| retry_seconds(&v)).flatten() {
         return Err(format!("{service}: 短い間に使いすぎました。あと {s} 秒ほど待ってください").into());
     } else if matches!(status, 500 | 503 | 504) {
-        return Err(ApiError { message: format!("{service}: 混み合っています。少し待ってからお試しください（HTTP {status}）"), unavailable: true });
+        return Err(busy(service, status));
     } else if status == 429 || message.contains("Limit Exceeded") {
         "利用の上限に達しました。少し待つか、割り当てを確かめてください"
     } else {

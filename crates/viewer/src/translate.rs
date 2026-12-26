@@ -9,7 +9,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use image::codecs::{jpeg::JpegEncoder, png};
 use image::{ExtendedColorType, ImageEncoder};
-use mtl_core::{api, gemini};
+use mtl_core::speaker::{self, Model};
+use mtl_core::{api, claude, gemini, openai};
 use mtl_core::job::{Jobs, Ticket};
 use mtl_core::protocol::{Command, Style};
 use rgv_core::RgbaImage;
@@ -20,10 +21,12 @@ use crate::settings::{OcrEngine, Settings, TranslateApi};
 
 /// 認識に回す画像の長い方の辺の上限。これより大きいと、時間ばかりかかって精度は上がらない。
 const MAX_SIDE: u32 = 4096;
-/// Gemini に見せる画像の長い方の辺。人物と吹き出しが分かれば足りる
-const GEMINI_SIDE: u32 = 2048;
+/// 話者識別翻訳で AI に見せる画像の長い方の辺。人物と吹き出しが分かれば足りる
+const SPEAKER_SIDE: u32 = 2048;
 /// Gemini の応答を待つ時間。これを過ぎたら軽いモデルに替える
 const GEMINI_TIMEOUT: Duration = Duration::from_secs(60);
+/// OpenAI と Claude の応答を待つ時間。代わりのモデルには替えないので長めにする
+const SPEAKER_TIMEOUT: Duration = Duration::from_secs(120);
 /// 選んだモデルが応答しないときの代わり
 const GEMINI_FALLBACK: &str = "gemini-3.5-flash-lite";
 /// 代わりに替えた後、選んだモデルを次に試すまでの時間。ページごとに待たされるのを防ぐ
@@ -48,24 +51,24 @@ pub enum Event {
 /// 訳した文の控え。同じ文を訳し直して API の文字数を無駄にしないため。
 type Memo = Arc<Mutex<HashMap<(TranslateApi, String, String, String), String>>>;
 
-/// Gemini の訳と、本の中で引き継ぐ人物の口調。
-/// 訳は前後の文脈で変わるので、文ごとではなくページごとに控える。無料枠の回数を無駄にしないため。
+/// 話者識別翻訳の訳と、本の中で引き継ぐ人物の口調。
+/// 訳は前後の文脈で変わるので、文ごとではなくページごとに控える。回数や料金を無駄にしないため。
 #[derive(Default)]
-struct GeminiState {
-    pages: HashMap<GeminiPage, Vec<String>>,
-    context: gemini::Context,
-    /// 応答しなかったモデルと、その時刻
+struct SpeakerState {
+    pages: HashMap<SpeakerPage, Vec<String>>,
+    context: speaker::Context,
+    /// 応答しなかった Gemini のモデルと、その時刻
     resting: Option<(String, Instant)>,
 }
 
-impl GeminiState {
+impl SpeakerState {
     fn is_resting(&self, model: &str) -> bool {
         self.resting.as_ref().is_some_and(|(m, t)| m == model && t.elapsed() < GEMINI_REST)
     }
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct GeminiPage {
+struct SpeakerPage {
     source: PageSource,
     model: String,
     langs: (String, String),
@@ -76,7 +79,7 @@ struct GeminiPage {
 #[derive(Clone, Default)]
 struct Shared {
     memo: Memo,
-    gemini: Arc<Mutex<GeminiState>>,
+    speaker: Arc<Mutex<SpeakerState>>,
 }
 
 pub struct Translator {
@@ -96,14 +99,14 @@ impl Translator {
 
     /// 別の本を開いたとき。前の本の人物の口調を持ち込まない
     pub fn forget_characters(&mut self) {
-        let resting = self.shared.gemini.lock().unwrap().resting.clone();
-        self.shared.gemini = Arc::new(Mutex::new(GeminiState { resting, ..Default::default() }));
+        let resting = self.shared.speaker.lock().unwrap().resting.clone();
+        self.shared.speaker = Arc::new(Mutex::new(SpeakerState { resting, ..Default::default() }));
     }
 
     /// 選んだモデルの代わりを使っているときの断り書き
     pub fn note(&self, s: &Settings) -> Option<String> {
         let name = |id: &str| gemini::MODELS.iter().find(|m| m.0 == id).map_or(id, |m| m.1).split('（').next().unwrap_or_default().to_string();
-        let on = s.translate_api == TranslateApi::Gemini && self.shared.gemini.lock().unwrap().is_resting(&s.gemini_model);
+        let on = s.translate_api == TranslateApi::Gemini && self.shared.speaker.lock().unwrap().is_resting(&s.gemini_model);
         on.then(|| format!("{} が応答しないため、{} で翻訳しています", name(&s.gemini_model), name(GEMINI_FALLBACK)))
     }
 
@@ -192,9 +195,9 @@ fn translate(engine: &Engine, shared: &Shared, ticket: &Ticket, input: &Input, s
         Ok(None)
     } else {
         let translated = match s.translate_api {
-            TranslateApi::Gemini => {
+            a if a.is_speaker() => {
                 let areas = found.areas.unwrap_or_default();
-                with_gemini(&shared.gemini, ticket, input, &texts, &areas, s)
+                by_speaker(&shared.speaker, ticket, input, &texts, &areas, s)
             }
             _ => by_line(&shared.memo, &texts, s),
         };
@@ -210,17 +213,18 @@ fn jpeg(w: u32, h: u32, rgb: &[u8], quality: u8) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn with_gemini(
-    state: &Mutex<GeminiState>,
+/// ページ全体を AI に見せて訳す。
+fn by_speaker(
+    state: &Mutex<SpeakerState>,
     ticket: &Ticket,
     input: &Input,
     texts: &[String],
     areas: &[[u32; 4]],
     s: &Settings,
 ) -> Result<Vec<String>, String> {
-    let page = GeminiPage {
+    let page = SpeakerPage {
         source: input.source.clone(),
-        model: s.gemini_model.clone(),
+        model: s.model().into(),
         langs: (s.source_lang.clone(), s.target_lang.clone()),
         texts: texts.to_vec(),
     };
@@ -229,27 +233,34 @@ fn with_gemini(
         if let Some(t) = st.pages.get(&page) {
             return Ok(t.clone());
         }
-        (st.context.clone(), st.is_resting(&s.gemini_model))
+        (st.context.clone(), s.translate_api == TranslateApi::Gemini && st.is_resting(&s.gemini_model))
     };
-    let (w, h, rgb) = flatten(&input.image, GEMINI_SIDE);
+    let (w, h, rgb) = flatten(&input.image, SPEAKER_SIDE);
     let jpg = jpeg(w, h, &rgb, 85)?;
     let lines: Vec<_> = texts
         .iter()
         .enumerate()
-        .map(|(i, t)| gemini::Line { text: t.clone(), area: areas.get(i).copied().unwrap_or_default() })
+        .map(|(i, t)| speaker::Line { text: t.clone(), area: areas.get(i).copied().unwrap_or_default() })
         .collect();
+    let endpoint = endpoint(s);
     let mut ask = |model: &str| {
         // ページを移っていたら、回数を使わずにやめる
         if ticket.is_cancelled() {
             return Err(CANCELLED.to_string().into());
         }
-        gemini::translate(&endpoint(s), &s.gemini_key, model, &jpg, &lines, (&s.source_lang, &s.target_lang), &mut context, GEMINI_TIMEOUT)
+        let (endpoint, key) = (&*endpoint, s.translate_key());
+        let m: Box<dyn Model> = match s.translate_api {
+            TranslateApi::OpenAi => Box::new(openai::OpenAi { endpoint, key, model, timeout: SPEAKER_TIMEOUT }),
+            TranslateApi::Claude => Box::new(claude::Claude { endpoint, key, model, timeout: SPEAKER_TIMEOUT }),
+            _ => Box::new(gemini::Gemini { endpoint, key, model, timeout: GEMINI_TIMEOUT }),
+        };
+        speaker::translate(&*m, &jpg, &lines, (&s.source_lang, &s.target_lang), &mut context)
     };
     let got = if resting {
         ask(GEMINI_FALLBACK)?
     } else {
-        match ask(&s.gemini_model) {
-            Err(e) if e.unavailable && s.gemini_model != GEMINI_FALLBACK => {
+        match ask(s.model()) {
+            Err(e) if e.unavailable && s.translate_api == TranslateApi::Gemini && s.gemini_model != GEMINI_FALLBACK => {
                 state.lock().unwrap().resting = Some((s.gemini_model.clone(), Instant::now()));
                 ask(GEMINI_FALLBACK)?
             }
@@ -305,6 +316,8 @@ fn endpoint(s: &Settings) -> String {
         TranslateApi::DeepL => api::deepl_endpoint(&s.deepl_key),
         TranslateApi::Google => api::GOOGLE_ENDPOINT,
         TranslateApi::Gemini => gemini::ENDPOINT,
+        TranslateApi::OpenAi => openai::ENDPOINT,
+        TranslateApi::Claude => claude::ENDPOINT,
     }
     .to_string()
 }

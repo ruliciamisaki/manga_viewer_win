@@ -6,11 +6,14 @@ MangaViewer.exe をダブルクリックします。インストールは要り�
 画像・フォルダ・圧縮ファイル・PDF は、ウィンドウへのドロップか「ファイル」メニューで開きます。
 
 ■ 翻訳の準備
-「表示 → 設定」で翻訳に使うサービスを選び、APIキーを入れてください。
-・DeepL（既定）
-・Google Cloud Translation（Basic）: Google Cloud で Cloud Translation API を有効にしたキー
-・Gemini: 話している人物を推定し、口調を合わせて訳す。Google AI Studio で作ったキー
-  ページの画像も Google へ送られます。無料枠で送った内容は、Google の製品の改善に使われます。
+「表示 → 設定」で翻訳の方式とサービスを選び、APIキーを入れてください。
+・通常の翻訳（文ごとに訳す）
+  DeepL（既定）
+  Google Cloud Translation（Basic）: Google Cloud で Cloud Translation API を有効にしたキー
+・話者識別翻訳（AI がページを見て、話している人物に口調を合わせる）
+  Gemini: Google AI Studio で作ったキー。無料枠で送った内容は、Google の製品の改善に使われます。
+  OpenAI（ChatGPT）/ Claude: 使った分だけ料金がかかります。月額契約とは別に、API のキーが要ります。
+  どれも、セリフのほかにページの画像が、選んだサービスへ送られます。
 文字認識は Tesseract.js（無料・PC内で処理）が既定です。
 Google Cloud Vision に切り替えると、ページの画像が Google へ送られます。
 どちらの場合も、読み取った文は、選んだ翻訳サービスへ送られます。
@@ -27,6 +30,19 @@ T                  翻訳 / 中止 / 原文に戻す
 F11 / Enter        全画面（Esc で戻る）
 Ctrl+O / Ctrl+S    開く / 保存
 
+■ ファイル一覧
+左側の一覧は、上の「◀◀」の左にあるボタンで出し入れします。
+画像               クリックで表示
+フォルダ・圧縮ファイル・PDF   ダブルクリックで開く。「..」で上のフォルダへ
+Ctrl+クリック / Shift+クリック / Ctrl+A（一覧の上で）   複数選ぶ
+見るためだけの一覧です。移動・削除・ドラッグ＆ドロップはできません。
+サムネイルは thumbnail-cache フォルダに残ります。量の上限と削除は「設定 → ファイル一覧」で。
+
+■ 翻訳済画像の保存
+「ファイル → 翻訳済画像を保存」       表示中のページを、名前を付けて保存
+「ファイル → 翻訳済画像を一括保存」   一覧で選んだ画像のうち「訳」の印が付いたものを、名前の後ろに文字を付けて保存
+翻訳の結果は、ソフトを閉じるか、翻訳の設定を変えるまで残ります（圧縮ファイル・PDF は、別のものを開くまで）。
+
 ■ 対応形式
 画像: JPEG / PNG / GIF / BMP / WebP / TIFF / HEIC / AVIF などのほか、国産の MAG / Pi / PIC
       （Susie プラグインも設定で指定できます）
@@ -39,3 +55,4 @@ pdfium.dll             PDF の表示
 WebView2Loader.dll     WebView2 の呼び出し
 rgv-susie32/64.exe     Susie プラグインの呼び出し
 licenses\              各ライセンス
+thumbnail-cache\       サムネイル（自動でできます。消しても構いません）

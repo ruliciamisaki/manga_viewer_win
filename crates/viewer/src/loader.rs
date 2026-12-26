@@ -9,6 +9,9 @@ use rgv_core::{DecodeError, Decoded, Registry, SiblingProvider, Source};
 
 use crate::book::{file_name, read_zip, Container, Page, PageSource, ZipSiblings};
 
+/// 読み込み部の一覧と、Susie プラグインを先に試す内蔵の読み込み部（id）
+pub type Decoders = (Arc<Registry>, Arc<HashSet<String>>);
+
 const WORKERS: usize = 3;
 
 pub struct Loaded {
@@ -34,8 +37,7 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
-    /// 読み込み部の一覧と、Susie プラグインを先に試す内蔵の読み込み部（id）
-    decoders: Mutex<(Arc<Registry>, Arc<HashSet<String>>)>,
+    decoders: Mutex<Decoders>,
 }
 
 pub struct Loader {
@@ -49,7 +51,7 @@ impl Loader {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             wake: Condvar::new(),
-            decoders: Mutex::new((Arc::new(Registry::new()), Arc::default())),
+            decoders: Mutex::default(),
         });
         for _ in 0..WORKERS {
             let (shared, tx, ctx) = (shared.clone(), tx.clone(), ctx.clone());
@@ -59,8 +61,8 @@ impl Loader {
     }
 
     /// 読み込み部の一覧と優先順位を入れ替える（次の読み込みから使われる）。
-    pub fn set_registry(&mut self, registry: Registry, plugin_first: HashSet<String>) {
-        *self.shared.decoders.lock().unwrap() = (Arc::new(registry), Arc::new(plugin_first));
+    pub fn set_decoders(&mut self, d: Decoders) {
+        *self.shared.decoders.lock().unwrap() = d;
     }
 
     /// 読み込んでほしいページを、急ぐ順に渡す。まだ始めていない前の依頼は取り消される。
@@ -117,7 +119,7 @@ fn work(shared: &Shared, tx: &Sender<Loaded>, ctx: &eframe::egui::Context) {
     }
 }
 
-fn load(
+pub fn load(
     registry: &Registry,
     plugin_first: &HashSet<String>,
     container: &Container,
@@ -139,7 +141,7 @@ fn load(
             let siblings = ZipSiblings { zip, names, index: *i };
             decode(registry, plugin_first, &Source::new(&data).with_name(&names[*i]).with_siblings(&siblings))
         }
-        (PageSource::Pdf(i), Container::Pdf(path)) => crate::pdf::render(path, *i).map(Decoded::new),
+        (PageSource::Pdf(i), Container::Pdf(path)) => crate::pdf::render(path, *i, crate::pdf::LONG_SIDE).map(Decoded::new),
         _ => Err("ページの置き場所が合いません".into()),
     }
 }
