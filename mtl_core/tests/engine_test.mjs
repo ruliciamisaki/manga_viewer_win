@@ -45,11 +45,45 @@ const res = await pg.evaluate(async () => {
   const sym = (t, x, br) => ({ text: t, boundingBox: box(x, 135, 30, 34), property: br ? { detectedBreak: { type: br } } : undefined });
   const vis = await H({ id: 4, cmd: 'ocr', image, cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(150, 135, 90, 34), paragraphs: [{ words: [{ symbols: [sym('H', 150), sym('E', 180), sym('Y', 210, 'LINE_BREAK')] }] }] }] }] } }] } });
   const visErr = await H({ id: 5, cmd: 'ocr', image, visionResponse: { error: { message: 'bad key' } } });
-  return { image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr };
+  // 半透明の吹き出し(枠も文字も白)。行の端が欠けて認識されても、中の文字はすべて消え、訳文は中央に収まる
+  c.width = 700; c.height = 400;
+  g.fillStyle = '#000'; g.fillRect(0, 0, 700, 400);
+  for (let i = 0; i < 700; i += 14) { g.fillStyle = i % 28 ? '#5a4038' : '#6b5048'; g.fillRect(i, 10, 14, 370); }
+  g.beginPath(); g.ellipse(350, 200, 200, 110, 0, 0, 7);
+  g.fillStyle = 'rgba(125,125,130,.72)'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 7; g.stroke();
+  const empty = g.getImageData(0, 0, 700, 400);
+  g.fillStyle = '#fff'; g.font = 'italic bold 28px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  ['I should have', 'known it was', 'a prank...'].forEach((t, i) => g.fillText(t, 350, 160 + i * 38));
+  const semi = c.toDataURL();
+  const part = (t, x, y, w) => ({ text: t, boundingBox: box(x, y, w, 28), property: { detectedBreak: { type: 'LINE_BREAK' } } });
+  await H({ id: 6, cmd: 'ocr', image: semi, cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(290, 146, 110, 66), paragraphs: [{ words: [{ symbols: [part('I should ha', 290, 146, 110), part('own it w', 290, 184, 110)] }] }] }] }] } }] } });
+  const style = { targetLang: 'JA', fontFamily: 'sans-serif', fillOpacity: 1 };
+  const over = async (t) => {
+    const im = await loadImg((await H({ id: 6, cmd: 'render', translations: [t], style })).png);
+    g.drawImage(await loadImg(semi), 0, 0); g.drawImage(im, 0, 0);
+    return g.getImageData(0, 0, 700, 400).data;
+  };
+  const erased = await over('　.');
+  let left = 0; // 元の文字の跡(中央の「.」のまわりは除く)
+  for (let y = 100; y < 300; y++) for (let x = 200; x < 500; x++) {
+    const k = (y * 700 + x) * 4;
+    if (Math.hypot(x - 350, y - 200) > 45 && Math.abs(erased[k] - empty.data[k]) > 40) left++;
+  }
+  const filled = await over('いたずらだって気づくべきだった。');
+  let l = 700, rr = 0;
+  for (let y = 100; y < 300; y++) for (let x = 180; x < 520; x++) {
+    const k = (y * 700 + x) * 4;
+    if (filled[k] > 200 && empty.data[k] < 180) { l = Math.min(l, x); rr = Math.max(rr, x); }
+  }
+  const semiPng = c.toDataURL();
+  // 語の途中で折り返さない
+  g.font = '700 20px sans-serif';
+  const wrapped = fitText(g, '二人ともどこにいるの？', 150, 100, false, 26, (px) => `700 ${px}px sans-serif`, 6).lines;
+  return { left, center: (l + rr) / 2, width: rr - l, semiPng, wrapped, image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr };
 });
 await br.close(); srv.close();
 const save = (n, u) => fs.writeFileSync(path.join(out, n), Buffer.from(u.split(',')[1], 'base64'));
-save('page.png', res.image); save('overlay.png', res.png);
+save('page.png', res.image); save('overlay.png', res.png); save('semi.png', res.semiPng);
 console.log(res.ocr.texts, res.ab, Math.round(res.abortMs) + 'ms', res.vis, res.visErr, { external });
 assert.deepEqual(res.ocr.texts, ['WHERE DO YOU THINK YOU ARE', 'I HAVE TO STOP HIM NOW']);
 for (const [t, l, b, r] of res.ocr.areas) assert(0 < t && t < b && b < 1000 && 0 < l && l < r && r < 1000);
@@ -58,4 +92,9 @@ assert.equal(res.ab.ok, false); assert(res.abortMs < 200);
 assert.deepEqual(res.again, res.ocr.texts);
 assert.deepEqual(res.vis, ['HEY']); assert.match(res.visErr.error, /bad key/);
 assert.equal(external.length, 0);
+console.log({ left: res.left, center: res.center, width: res.width, wrapped: res.wrapped });
+assert(res.left < 30, `消し残り ${res.left}`);
+// 句点の右の余白の分だけ左へ寄って見える
+assert(Math.abs(res.center - 350) < 20 && res.width > 150);
+assert(!/ど$/.test(res.wrapped[0]) && res.wrapped.join('') === '二人ともどこにいるの？');
 console.log('OK');

@@ -1,6 +1,6 @@
 // OCR(Tesseract.js / Google Cloud Vision の応答の解釈)と、背景色・吹き出し・インペイントの処理。
 // Chrome 拡張版の src/offscreen.js を移植したもの。拡張 API には依存しない。
-/* global Tesseract */
+/* global Tesseract, BubbleFinder, groupByBubble, shapeOf */
 
 // ------------------------------------------------------------ 画像読み込み
 async function loadCanvas(dataUrl, crop) {
@@ -32,11 +32,25 @@ async function runOcr(msg) {
     : await ocrTesseract(canvas, msg.tessLang);
 
   // raw: [{x,y,w,h,lh,text,vertical,lines:[{x,y,w,h}]}] ピクセル座標(canvas 基準)
-  const merged = mergeBlocks(raw.map((b) => ({ ...b, text: cleanText(b.text, msg.cjk) })).filter((b) => isMeaningful(b.text)), msg.cjk);
+  const near = mergeBlocks(raw.map((b) => ({ ...b, text: cleanText(b.text, msg.cjk) })).filter((b) => isMeaningful(b.text)), msg.cjk);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const W = canvas.width, H = canvas.height;
+  const finder = new BubbleFinder(ctx, W, H);
+  const merged = await groupByBubble(finder, ctx, near, msg.engine === 'vision' ? null : msg.tessLang, msg.cjk);
   const norm = (r) => ({ x: r.x / W, y: r.y / H, w: r.w / W, h: r.h / H });
   const blocks = merged.map((b) => {
+    if (b.region) {
+      const { region } = b, e = finder.erase(region);
+      const patch = { patch: e.url, px: e.x / W, py: e.y / H, pw: e.w / W, ph: e.h / H };
+      const rect = finder.rect(region), sh = shapeOf(region, rect.x + rect.w / 2);
+      return {
+        ...norm(b), text: b.text, vertical: !!b.vertical, lh: (b.lh || Math.min(b.w, b.h)) / W,
+        lines: [{ ...norm(b), bg: region.bg, ...patch }],
+        bubble: norm(rect),
+        shape: { top: sh.top / H, bottom: sh.bottom / H, half: sh.half.map((v) => v / W) },
+        bg: region.bg, fg: region.fg, busy: false,
+      };
+    }
     const colors = sampleColors(ctx, W, H, b);
     const lineCols = (b.lines?.length ? b.lines : [b]).map((l) => ({ l, c: sampleColors(ctx, W, H, l) }));
     // 吹き出しの判定には「行のすぐ周り」の色を使う(ブロック外周は吹き出しの枠線にかかりやすい)
