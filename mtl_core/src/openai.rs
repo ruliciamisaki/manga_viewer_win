@@ -65,11 +65,7 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
         401 => "APIキーが無効です",
         403 => "このキーでは使えません（地域や権限の制限）",
         404 if code == "model_not_found" => "このモデルは、このキーでは使えません。別のモデルをお試しください",
-        429 if code == "credit_balance_exhausted" || e["type"] == "insufficient_quota" => {
-            "残高が足りないか、利用の上限に達しました。OpenAI の Billing の画面を確かめてください"
-        }
-        429 if code.ends_with("_limit_exceeded") && code != "rate_limit_exceeded" => "設定された利用額の上限に達しました",
-        429 => "短い間に使いすぎました。少し待ってください",
+        429 => return Err(format!("{SERVICE}: {}", too_many(e)).into()),
         500.. => return Err(busy(SERVICE, status)),
         _ => {
             let m: String = e["message"].as_str().unwrap_or(&text).chars().take(120).collect();
@@ -77,6 +73,30 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
         }
     };
     Err(format!("{SERVICE}: {why}").into())
+}
+
+/// 429 は、残高不足・上限額・回数の制限のどれでも返る。待って直るものと直らないものを分けて伝える。
+/// 見分けを誤っても原因を追えるように、OpenAI の説明も添える。
+fn too_many(e: &Value) -> String {
+    let (code, message) = (e["code"].as_str().unwrap_or_default(), e["message"].as_str().unwrap_or_default());
+    let is = |s: &str| code == s || e["type"] == s;
+    let why = if is("credit_balance_exhausted") || is("insufficient_quota") {
+        "残高が足りません。待っても直りません。OpenAI の Billing の画面で残高を足してください"
+    } else if is("billing_not_active") {
+        "支払いの設定が有効になっていません。待っても直りません。OpenAI の Billing の画面を確かめてください"
+    } else if code.ends_with("_spend_limit_exceeded") || code.ends_with("_usage_limit_exceeded") {
+        "利用額の上限に達しました。OpenAI の Limits の画面を確かめてください"
+    } else if message.contains("too large") || message.contains("Limit 0,") {
+        "このキーの枠に、1ページ分の要求が収まりません。待っても直りません。別のモデルを試すか、OpenAI の Limits の画面を確かめてください"
+    } else if is("rate_limit_exceeded") || is("slow_down") || is("rate_limit_error") {
+        "短い間に使いすぎました。少し待ってください"
+    } else {
+        "利用が制限されています。OpenAI の Billing と Limits の画面を確かめてください"
+    };
+    // 組織やプロジェクトの番号は、画面に出さない
+    let shown: Vec<&str> = message.split_whitespace().map(|w| if w.starts_with("org-") || w.starts_with("proj_") { "***" } else { w }).collect();
+    let shown: String = shown.join(" ").chars().take(200).collect();
+    format!("{why}（{code}: {shown}）")
 }
 
 fn answer(v: &Value) -> Result<String, String> {
@@ -103,6 +123,28 @@ pub fn check(endpoint: &str, key: &str, model: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::api::tests::serve;
+
+    #[test]
+    fn tells_the_kinds_of_429_apart() {
+        let limit = "Rate limit reached for gpt in organization org-abc on tokens per min (TPM): Limit 10000, Used 9000. Please try again in 20s.";
+        for (kind, code, message, want) in [
+            ("insufficient_quota", "insufficient_quota", "m", "残高が足りません"),
+            ("x", "credit_balance_exhausted", "m", "残高が足りません"),
+            ("billing_not_active", "billing_not_active", "m", "支払いの設定"),
+            ("x", "project_spend_limit_exceeded", "m", "利用額の上限"),
+            ("x", "organization_usage_limit_exceeded", "m", "利用額の上限"),
+            ("tokens", "rate_limit_exceeded", "Request too large for gpt", "収まりません"),
+            ("tokens", "rate_limit_exceeded", limit, "少し待って"),
+            ("rate_limit_error", "slow_down", "m", "少し待って"),
+            ("x", "new_code", "m", "Billing と Limits"),
+        ] {
+            let got = too_many(&json!({"type": kind, "code": code, "message": message}));
+            assert!(got.contains(want) && got.contains(code), "{code}: {got}");
+            assert!(!got.contains("org-abc"), "{got}");
+        }
+        assert!(too_many(&json!({"type": "tokens", "code": "rate_limit_exceeded", "message": limit})).contains("in 20s"));
+        assert!(too_many(&Value::Null).contains("制限されています"));
+    }
 
     #[test]
     fn request_answer_and_errors() {
