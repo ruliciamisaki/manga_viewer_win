@@ -1,4 +1,5 @@
 use rgv_core::DecodeError;
+use ui_text::{t, tf};
 
 /// 「署名 → コメント → $1A → 0 以外のダミー → $00」という、
 /// Pi・PIC 共通のコメント部を読み飛ばす。
@@ -10,13 +11,13 @@ pub fn skip_comment(data: &[u8], start: usize) -> Result<(Vec<u8>, usize), Decod
         .iter()
         .position(|&b| b == 0x1A)
         .map(|i| start + i)
-        .ok_or_else(|| DecodeError::Corrupt("コメントの終わり($1A)がありません".into()))?;
+        .ok_or_else(|| DecodeError::Corrupt(t("コメントの終わり($1A)がありません", "the end of the comment ($1A) is missing").into()))?;
     let comment = data[start..eof].to_vec();
     let zero = data[eof + 1..]
         .iter()
         .position(|&b| b == 0)
         .map(|i| eof + 1 + i)
-        .ok_or_else(|| DecodeError::Corrupt("コメントの終わり($00)がありません".into()))?;
+        .ok_or_else(|| DecodeError::Corrupt(t("コメントの終わり($00)がありません", "the end of the comment ($00) is missing").into()))?;
     Ok((comment, zero + 1))
 }
 
@@ -43,7 +44,7 @@ pub fn byte(data: &[u8], at: usize) -> Result<u8, DecodeError> {
 }
 
 pub fn truncated() -> DecodeError {
-    DecodeError::Corrupt("ヘッダが途中で切れています".into())
+    DecodeError::Corrupt(t("ヘッダが途中で切れています", "the header is cut off").into())
 }
 
 /// n ビットの値を 8 ビットへ広げる（最大値が 255 になるように）。
@@ -62,10 +63,10 @@ pub fn expand_bits(v: u32, bits: u32) -> u8 {
 pub fn check_size(width: u32, height: u32) -> Result<(), DecodeError> {
     const MAX_PIXELS: u64 = 1 << 28;
     if width == 0 || height == 0 {
-        return Err(DecodeError::Corrupt(format!("画像サイズが不正です ({width}x{height})")));
+        return Err(DecodeError::Corrupt(tf!("画像サイズが不正です ({width}x{height})", "invalid image size ({width}x{height})")));
     }
     if width as u64 * height as u64 > MAX_PIXELS {
-        return Err(DecodeError::Unsupported(format!("画像が大きすぎます ({width}x{height})")));
+        return Err(DecodeError::Unsupported(tf!("画像が大きすぎます ({width}x{height})", "the image is too large ({width}x{height})")));
     }
     Ok(())
 }

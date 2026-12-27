@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use rgv_core::{DecodeError, Decoded, Registry, SiblingProvider, Source};
 
 use crate::book::{file_name, read_zip, Container, Page, PageSource, ZipSiblings};
+use ui_text::{t, tf};
 
 /// 読み込み部の一覧と、Susie プラグインを先に試す内蔵の読み込み部（id）
 pub type Decoders = (Arc<Registry>, Arc<HashSet<String>>);
@@ -108,7 +109,7 @@ fn work(shared: &Shared, tx: &Sender<Loaded>, ctx: &eframe::egui::Context) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             load(&registry, &first, &req.container, &req.page)
         }))
-        .unwrap_or_else(|_| Err("読み込み中に問題が起きました（ファイルが壊れている可能性があります）".into()));
+        .unwrap_or_else(|_| Err(t("読み込み中に問題が起きました（ファイルが壊れている可能性があります）", "Something went wrong while loading (the file may be damaged)").into()));
         let source = req.page.source;
         let sent = tx.send(Loaded { book: req.book, source: source.clone(), result });
         shared.queue.lock().unwrap().running.retain(|(b, s)| !(*b == req.book && *s == source));
@@ -127,12 +128,12 @@ pub fn load(
 ) -> Result<Decoded, String> {
     match (&page.source, container) {
         (PageSource::File(path), _) => {
-            let data = std::fs::read(path).map_err(|e| format!("読めません: {e}"))?;
+            let data = std::fs::read(path).map_err(|e| tf!("読めません: {e}", "Could not read the file: {e}"))?;
             let siblings = DirSiblings { dir: path.parent().map(Path::to_path_buf) };
             decode(registry, plugin_first, &Source::new(&data).with_name(&file_name(path)).with_siblings(&siblings))
         }
         (PageSource::Memory(i), Container::Memory(ar)) => {
-            let entry = ar.entries.get(*i).ok_or("書庫の項目がありません")?;
+            let entry = ar.entries.get(*i).ok_or(t("書庫の項目がありません", "The item is missing from the archive"))?;
             let siblings = ar.siblings_of(entry);
             decode(registry, plugin_first, &Source::new(&entry.data).with_name(&entry.path).with_siblings(&siblings))
         }
@@ -142,7 +143,7 @@ pub fn load(
             decode(registry, plugin_first, &Source::new(&data).with_name(&names[*i]).with_siblings(&siblings))
         }
         (PageSource::Pdf(i), Container::Pdf(path)) => crate::pdf::render(path, *i, crate::pdf::LONG_SIDE).map(Decoded::new),
-        _ => Err("ページの置き場所が合いません".into()),
+        _ => Err(t("ページの置き場所が合いません", "The page's location does not match").into()),
     }
 }
 

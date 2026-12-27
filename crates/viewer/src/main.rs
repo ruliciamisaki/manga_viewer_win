@@ -16,19 +16,22 @@ mod thumbs;
 mod translate;
 
 use eframe::egui;
+use ui_text::Text;
 
-pub const APP_NAME: &str = "漫画翻訳ビューア";
+pub const APP_NAME: Text = Text("漫画翻訳ビューア", "Manga Translation Viewer");
 
 fn main() -> eframe::Result {
+    // 題名にも使うので、画面を作る前に言語を決める
+    let settings = settings::Settings::load();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(APP_NAME)
+            .with_title(APP_NAME.get())
             .with_inner_size([1100.0, 860.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
     let start: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, start)))))
+    eframe::run_native(APP_NAME.get(), options, Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, settings, start)))))
 }
 
 /// 実行ファイルのあるフォルダ。設定も同梱ファイルもここに置く。

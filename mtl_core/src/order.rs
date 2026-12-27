@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::time::SystemTime;
+use ui_text::Text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SortKey {
@@ -19,17 +20,17 @@ pub struct SortOrder {
 
 impl SortOrder {
     /// プルダウンに並べる順
-    pub const ALL: [(SortOrder, &'static str); 6] = [
-        (SortOrder { key: SortKey::Name, descending: false }, "ファイル名昇順"),
-        (SortOrder { key: SortKey::Name, descending: true }, "ファイル名降順"),
-        (SortOrder { key: SortKey::Created, descending: false }, "作成日時昇順"),
-        (SortOrder { key: SortKey::Created, descending: true }, "作成日時降順"),
-        (SortOrder { key: SortKey::Modified, descending: false }, "更新日時昇順"),
-        (SortOrder { key: SortKey::Modified, descending: true }, "更新日時降順"),
+    pub const ALL: [(SortOrder, Text); 6] = [
+        (SortOrder { key: SortKey::Name, descending: false }, Text("ファイル名昇順", "Name, ascending")),
+        (SortOrder { key: SortKey::Name, descending: true }, Text("ファイル名降順", "Name, descending")),
+        (SortOrder { key: SortKey::Created, descending: false }, Text("作成日時昇順", "Created, oldest first")),
+        (SortOrder { key: SortKey::Created, descending: true }, Text("作成日時降順", "Created, newest first")),
+        (SortOrder { key: SortKey::Modified, descending: false }, Text("更新日時昇順", "Modified, oldest first")),
+        (SortOrder { key: SortKey::Modified, descending: true }, Text("更新日時降順", "Modified, newest first")),
     ];
 
     pub fn label(self) -> &'static str {
-        Self::ALL.iter().find(|(o, _)| *o == self).map_or("", |(_, l)| l)
+        Self::ALL.iter().find(|(o, _)| *o == self).map_or("", |(_, l)| l.get())
     }
 }
 

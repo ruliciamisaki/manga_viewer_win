@@ -5,15 +5,16 @@ use std::time::Duration;
 
 use crate::api::{ApiError, agent, busy, receive};
 use crate::speaker::Model;
+use ui_text::{t, tf, Text};
 
 pub const ENDPOINT: &str = "https://api.openai.com/v1";
 
 /// 選べるモデル (id, 表示名)
-pub const MODELS: [(&str, &str); 4] = [
-    ("gpt-6.2-sol", "GPT-6.2 Sol（標準）"),
-    ("gpt-6.3-astra", "GPT-6.3 Astra（最も高性能・高い）"),
-    ("gpt-6.1-terra", "GPT-6.1 Terra（安い）"),
-    ("gpt-6-luna", "GPT-6 Luna（最も安い）"),
+pub const MODELS: [(&str, Text); 4] = [
+    ("gpt-6.2-sol", Text("GPT-6.2 Sol（標準）", "GPT-6.2 Sol (standard)")),
+    ("gpt-6.3-astra", Text("GPT-6.3 Astra（最も高性能・高い）", "GPT-6.3 Astra (most capable, expensive)")),
+    ("gpt-6.1-terra", Text("GPT-6.1 Terra（安い）", "GPT-6.1 Terra (low cost)")),
+    ("gpt-6-luna", Text("GPT-6 Luna（最も安い）", "GPT-6 Luna (lowest cost)")),
 ];
 
 const SERVICE: &str = "OpenAI";
@@ -62,9 +63,9 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
     let e = &v["error"];
     let code = e["code"].as_str().unwrap_or_default();
     let why = match status {
-        401 => "APIキーが無効です",
-        403 => "このキーでは使えません（地域や権限の制限）",
-        404 if code == "model_not_found" => "このモデルは、このキーでは使えません。別のモデルをお試しください",
+        401 => t("APIキーが無効です", "The API key is not valid"),
+        403 => t("このキーでは使えません（地域や権限の制限）", "This key cannot be used (region or permission restrictions)"),
+        404 if code == "model_not_found" => t("このモデルは、このキーでは使えません。別のモデルをお試しください", "This key cannot use this model. Please try another model"),
         429 => return Err(format!("{SERVICE}: {}", too_many(e)).into()),
         500.. => return Err(busy(SERVICE, status)),
         _ => {
@@ -81,31 +82,31 @@ fn too_many(e: &Value) -> String {
     let (code, message) = (e["code"].as_str().unwrap_or_default(), e["message"].as_str().unwrap_or_default());
     let is = |s: &str| code == s || e["type"] == s;
     let why = if is("credit_balance_exhausted") || is("insufficient_quota") {
-        "残高が足りません。待っても直りません。OpenAI の Billing の画面で残高を足してください"
+        t("残高が足りません。待っても直りません。OpenAI の Billing の画面で残高を足してください", "Your balance is too low. Waiting will not help. Add credit on OpenAI's Billing page")
     } else if is("billing_not_active") {
-        "支払いの設定が有効になっていません。待っても直りません。OpenAI の Billing の画面を確かめてください"
+        t("支払いの設定が有効になっていません。待っても直りません。OpenAI の Billing の画面を確かめてください", "Billing is not active. Waiting will not help. Check OpenAI's Billing page")
     } else if code.ends_with("_spend_limit_exceeded") || code.ends_with("_usage_limit_exceeded") {
-        "利用額の上限に達しました。OpenAI の Limits の画面を確かめてください"
+        t("利用額の上限に達しました。OpenAI の Limits の画面を確かめてください", "Your spending limit has been reached. Check OpenAI's Limits page")
     } else if message.contains("too large") || message.contains("Limit 0,") {
-        "このキーの枠に、1ページ分の要求が収まりません。待っても直りません。別のモデルを試すか、OpenAI の Limits の画面を確かめてください"
+        t("このキーの枠に、1ページ分の要求が収まりません。待っても直りません。別のモデルを試すか、OpenAI の Limits の画面を確かめてください", "One page is too large for this key's limits. Waiting will not help. Try another model, or check OpenAI's Limits page")
     } else if is("rate_limit_exceeded") || is("slow_down") || is("rate_limit_error") {
-        "短い間に使いすぎました。少し待ってください"
+        t("短い間に使いすぎました。少し待ってください", "Too many requests in a short time. Please wait a moment")
     } else {
-        "利用が制限されています。OpenAI の Billing と Limits の画面を確かめてください"
+        t("利用が制限されています。OpenAI の Billing と Limits の画面を確かめてください", "Your usage is restricted. Check OpenAI's Billing and Limits pages")
     };
     // 組織やプロジェクトの番号は、画面に出さない
     let shown: Vec<&str> = message.split_whitespace().map(|w| if w.starts_with("org-") || w.starts_with("proj_") { "***" } else { w }).collect();
     let shown: String = shown.join(" ").chars().take(200).collect();
-    format!("{why}（{code}: {shown}）")
+    tf!("{why}（{code}: {shown}）", "{why} ({code}: {shown})")
 }
 
 fn answer(v: &Value) -> Result<String, String> {
     let parts = || v["output"].as_array().into_iter().flatten().filter(|o| o["type"] == "message").flat_map(|o| o["content"].as_array().into_iter().flatten());
     if parts().any(|p| p["type"] == "refusal") || v["incomplete_details"]["reason"] == "content_filter" {
-        return Err("OpenAI: このページは OpenAI の安全基準により断られました".into());
+        return Err(t("OpenAI: このページは OpenAI の安全基準により断られました", "OpenAI: this page was declined under OpenAI's safety policy").into());
     }
     if v["status"] == "incomplete" {
-        return Err("OpenAI: 応答が長すぎて途中で切れました".into());
+        return Err(t("OpenAI: 応答が長すぎて途中で切れました", "OpenAI: the reply was too long and was cut off").into());
     }
     if let Some(m) = v["error"]["message"].as_str() {
         return Err(format!("OpenAI: {m}"));

@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use crate::api::{ApiError, lang_name};
+use ui_text::tf;
 
 /// 翻訳を頼む相手。
 pub trait Model {
@@ -74,7 +75,7 @@ pub fn translate(
 ) -> Result<Vec<String>, ApiError> {
     let text = model.ask(INSTRUCTIONS, jpeg, &material(lines, langs.0, langs.1, context))?;
     let answer: Value = serde_json::from_str(json_part(&text))
-        .map_err(|_| format!("{} の応答を読み取れません。もう一度お試しください", model.name()))?;
+        .map_err(|_| tf!("{} の応答を読み取れません。もう一度お試しください", "Could not understand the reply from {}. Please try again", model.name()))?;
 
     let mut out = vec![None; lines.len()];
     let mut spoken = vec![];
@@ -86,7 +87,7 @@ pub fn translate(
         }
     }
     if spoken.is_empty() {
-        return Err(format!("{}: 訳文が返りませんでした", model.name()).into());
+        return Err(tf!("{}: 訳文が返りませんでした", "{}: no translation was returned", model.name()).into());
     }
     for c in answer["characters"].as_array().into_iter().flatten() {
         let (Some(name), Some(voice)) = (c["name"].as_str(), c["voice"].as_str()) else { continue };

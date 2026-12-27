@@ -1,0 +1,9 @@
+[package]
+name = "ui-text"
+description = "画面の文言を日本語と英語で切り替える"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

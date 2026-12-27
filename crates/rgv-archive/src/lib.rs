@@ -7,6 +7,7 @@
 use std::io::{Cursor, Read};
 
 use rgv_core::SiblingProvider;
+use ui_text::tf;
 
 /// 書庫の中の 1 ファイル。
 #[derive(Clone, Debug)]
@@ -91,7 +92,7 @@ fn extract_lzh(data: &[u8]) -> Result<Archive, String> {
         let path = lzh_path(header);
         if !is_dir {
             if !lha.is_decoder_supported() {
-                return Err(format!("{path}: 対応していない圧縮方式です"));
+                return Err(tf!("{path}: 対応していない圧縮方式です", "{path}: unsupported compression method"));
             }
             let mut buf = Vec::new();
             lha.read_to_end(&mut buf).map_err(|e| format!("{path}: {e}"))?;

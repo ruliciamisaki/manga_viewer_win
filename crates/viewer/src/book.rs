@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use mtl_core::order::{compare, Entry, SortOrder};
 use rgv_archive::Archive;
 use rgv_core::SiblingProvider;
+use ui_text::{t, tf, Text};
 
 /// 書庫の拡張子。"cb*" は漫画でよく使われる、中身が ZIP・RAR・7z のもの。
 pub const ARCHIVE_EXTS: [&str; 8] = ["zip", "cbz", "lzh", "lha", "rar", "cbr", "7z", "cb7"];
@@ -82,7 +83,7 @@ impl Book {
     }
 }
 
-pub const NO_IMAGES: &str = "表示できる画像がありません。";
+pub const NO_IMAGES: Text = Text("表示できる画像がありません。", "There are no images to show.");
 
 /// 開いたもの（ドロップ・ファイルを開く）から一覧を作る。時間がかかることがあるので別スレッドで呼ぶ。
 pub fn open(paths: &[PathBuf], exts: &HashSet<String>, order: SortOrder) -> Result<Book, String> {
@@ -92,17 +93,17 @@ pub fn open(paths: &[PathBuf], exts: &HashSet<String>, order: SortOrder) -> Resu
     let mut book = match (dirs.as_slice(), files.as_slice()) {
         ([dir], []) => Book::new(list_dir(dir, &is_image)?, Container::Files, Place::Folder(dir.to_path_buf())),
         ([], [file]) => open_file(file, &is_image, order)?,
-        ([_, ..], []) => return Err("複数のフォルダは一度に開けません。".into()),
-        ([_, ..], _) => return Err("フォルダとファイルは一度に開けません。".into()),
+        ([_, ..], []) => return Err(t("複数のフォルダは一度に開けません。", "Only one folder can be opened at a time.").into()),
+        ([_, ..], _) => return Err(t("フォルダとファイルは一度に開けません。", "Folders and files cannot be opened together.").into()),
         ([], files) => {
             if files.iter().any(|f| kind_of(f).is_some()) {
-                return Err("圧縮ファイルと PDF は 1 つずつ開いてください。".into());
+                return Err(t("圧縮ファイルと PDF は 1 つずつ開いてください。", "Please open archives and PDFs one at a time.").into());
             }
             Book::new(files.iter().map(|f| file_page(f)).collect(), Container::Files, Place::Loose)
         }
     };
     if book.pages.is_empty() {
-        return Err(NO_IMAGES.into());
+        return Err(NO_IMAGES.get().into());
     }
     let start = book.pages.get(book.start).map(|p| p.source.clone());
     book.sort(order, 0);
@@ -147,13 +148,13 @@ fn kind_of(path: &Path) -> Option<Kind> {
 
 fn open_file(file: &Path, is_image: &dyn Fn(&str) -> bool, order: SortOrder) -> Result<Book, String> {
     let name = file_name(file);
-    let fail = |e: String| format!("{name} を開けません: {e}");
+    let fail = |e: String| tf!("{name} を開けません: {e}", "Could not open {name}: {e}");
     let place = Place::Archive(file.to_path_buf());
     match kind_of(file) {
         Some(Kind::Pdf) => {
             let n = crate::pdf::page_count(file).map_err(fail)?;
             let pages = (0..n)
-                .map(|i| Page { source: PageSource::Pdf(i), entry: plain(format!("{}ページ", i + 1), None) })
+                .map(|i| Page { source: PageSource::Pdf(i), entry: plain(pdf_page_name(i), None) })
                 .collect();
             Ok(Book::new(pages, Container::Pdf(file.to_path_buf()), place))
         }
@@ -206,6 +207,11 @@ fn is_page(path: &str, is_image: &dyn Fn(&str) -> bool) -> bool {
     is_image(base) && !base.starts_with("._") && !path.starts_with("__MACOSX/")
 }
 
+/// PDF のページの名前。`i` は 0 から
+pub fn pdf_page_name(i: usize) -> String {
+    tf!("{}ページ", "Page {}", i + 1)
+}
+
 fn plain(name: String, modified: Option<SystemTime>) -> Entry {
     Entry { name, created: None, modified }
 }
@@ -220,7 +226,7 @@ fn open_zip(file: &Path, is_image: &dyn Fn(&str) -> bool) -> Result<(Vec<Page>, 
         let name = rgv_archive::decode_name(e.name_raw());
         if !e.is_dir() && is_page(&name, is_image) {
             if e.encrypted() {
-                return Err("パスワード付きの圧縮ファイルには対応していません".into());
+                return Err(t("パスワード付きの圧縮ファイルには対応していません", "Password-protected archives are not supported").into());
             }
             let t = e.last_modified().map(|t| {
                 civil(t.year().into(), t.month().into(), t.day().into(), t.hour().into(), t.minute().into(), t.second().into())
@@ -267,7 +273,7 @@ fn read_rar(file: &Path, is_image: &dyn Fn(&str) -> bool) -> Result<Extracted, S
             continue;
         }
         if e.is_encrypted() {
-            return Err("パスワード付きの圧縮ファイルには対応していません".into());
+            return Err(t("パスワード付きの圧縮ファイルには対応していません", "Password-protected archives are not supported").into());
         }
         // DOS 形式の日時
         let t = e.file_time;
@@ -295,7 +301,7 @@ fn civil(y: u64, m: u64, d: u64, h: u64, min: u64, s: u64) -> SystemTime {
 
 fn list_dir(dir: &Path, is_image: &dyn Fn(&str) -> bool) -> Result<Vec<Page>, String> {
     Ok(std::fs::read_dir(dir)
-        .map_err(|e| format!("{} を開けません: {e}", dir.display()))?
+        .map_err(|e| tf!("{} を開けません: {e}", "Could not open {}: {e}", dir.display()))?
         .flatten()
         .filter(|e| is_image(&e.file_name().to_string_lossy()) && e.path().is_file())
         .map(|e| file_page(&e.path()))

@@ -1,6 +1,7 @@
 //! HEIC/HEIF・AVIF（heifer）。
 
 use rgv_core::{DecodeError, Decoded, Decoder, RgbaImage, Sniff, Source};
+use ui_text::t;
 
 pub struct HeifDecoder;
 
@@ -10,7 +11,7 @@ impl Decoder for HeifDecoder {
     }
 
     fn name(&self) -> &'static str {
-        "HEIC/HEIF・AVIF"
+        t("HEIC/HEIF・AVIF", "HEIC/HEIF, AVIF")
     }
 
     fn extensions(&self) -> &'static [&'static str] {
@@ -38,7 +39,7 @@ impl Decoder for HeifDecoder {
             .map_err(|e| DecodeError::Corrupt(e.to_string()))?;
         let (w, h) = (img.width, img.height);
         let image = RgbaImage::from_raw(w, h, img.data)
-            .ok_or_else(|| DecodeError::Corrupt("画素数が合いません".into()))?;
+            .ok_or_else(|| DecodeError::Corrupt(t("画素数が合いません", "the pixel count does not match").into()))?;
         Ok(Decoded::new(image))
     }
 }

@@ -12,6 +12,7 @@ use rgv_formats::save::SaveFormat;
 use crate::book::{Container, Page, PageSource};
 use crate::loader::{self, Decoders};
 use crate::settings::BulkFormat;
+use ui_text::t;
 
 /// 元の画像に訳文を重ねる。重ねる画像の大きさが違うときは、元の画像に合わせる。
 pub fn compose(base: &RgbaImage, overlay: &RgbaImage) -> Option<RgbaImage> {
@@ -114,7 +115,7 @@ pub fn write(img: &RgbaImage, format: SaveFormat, path: &Path, overwrite: bool) 
     if format == SaveFormat::Jpeg && img.as_raw().chunks_exact(4).any(|p| p[3] != 255) {
         // JPEG は透明にできないので、画面と同じ黒に重ねる
         let px = img.as_raw().chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (p[c] as u16 * p[3] as u16 / 255) as u8 }));
-        let flat = RgbaImage::from_raw(img.width(), img.height(), px.collect()).ok_or("画素数が合いません")?;
+        let flat = RgbaImage::from_raw(img.width(), img.height(), px.collect()).ok_or(t("画素数が合いません", "The pixel count does not match"))?;
         rgv_formats::save::save(&flat, format, &mut data)?;
     } else {
         rgv_formats::save::save(img, format, &mut data)?;
@@ -154,14 +155,14 @@ pub fn start(items: Vec<Item>, o: Options, decoders: Decoders, ctx: eframe::egui
                 continue;
             }
             let result = if matches!(&item.page.source, PageSource::File(p) if same_file(p, &path)) {
-                Err("元の画像と同じ名前になります".to_string())
+                Err(t("元の画像と同じ名前になります", "The name would be the same as the original image").to_string())
             } else {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let base = loader::load(&decoders.0, &decoders.1, &item.container, &item.page)?.image;
-                    let over = crate::translate::decode_overlay(&item.overlay).ok_or("訳文の画像を読めません")?;
-                    write(&compose(&base, &over).ok_or("訳文を重ねられません")?, format, &path, o.overwrite)
+                    let over = crate::translate::decode_overlay(&item.overlay).ok_or(t("訳文の画像を読めません", "Could not read the translation image"))?;
+                    write(&compose(&base, &over).ok_or(t("訳文を重ねられません", "Could not overlay the translation"))?, format, &path, o.overwrite)
                 }))
-                .unwrap_or_else(|_| Err("保存中に問題が起きました".into()))
+                .unwrap_or_else(|_| Err(t("保存中に問題が起きました", "Something went wrong while saving").into()))
             };
             match result {
                 Ok(()) => report.saved += 1,

@@ -14,6 +14,7 @@
 use rgv_core::{BitReader, DecodeError, Decoded, Decoder, PixelAspect, RgbaImage, Sniff, Source};
 
 use crate::common::{be16, byte, check_size, expand_bits, skip_comment};
+use ui_text::{t, tf};
 
 pub struct PiDecoder;
 
@@ -66,7 +67,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
         8 => 8,
         // 8 色は 16 色で対応する、とある。念のため 1〜3 プレーンも 16 色扱い。
         1..=3 => 4,
-        _ => return Err(DecodeError::Unsupported(format!("プレーン数 {planes}"))),
+        _ => return Err(DecodeError::Unsupported(tf!("プレーン数 {planes}", "{planes} planes"))),
     };
     let colors = 1usize << color_bits;
 
@@ -75,7 +76,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
     } else {
         let bytes = d
             .get(p..p + colors * 3)
-            .ok_or_else(|| DecodeError::Corrupt("パレットが途中で切れています".into()))?;
+            .ok_or_else(|| DecodeError::Corrupt(t("パレットが途中で切れています", "the palette is cut off").into()))?;
         p += colors * 3;
         bytes.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
     };
@@ -103,7 +104,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
     out.aspect = PixelAspect::new(ratio_m, ratio_n);
     out.comment = (!comment.is_empty()).then_some(comment);
     if br.overrun_bits() > 64 {
-        out.warnings.push("データが途中で切れています".to_string());
+        out.warnings.push(t("データが途中で切れています", "The data is cut off").to_string());
     }
     Ok(out)
 }

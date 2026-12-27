@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/ui-text",
     "crates/rgv-core",
     "crates/rgv-retro",
     "crates/rgv-formats",

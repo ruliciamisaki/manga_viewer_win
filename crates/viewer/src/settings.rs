@@ -5,6 +5,51 @@ use std::path::PathBuf;
 use mtl_core::order::SortOrder;
 use mtl_core::spread::{Binding, PageMode};
 use serde::{Deserialize, Serialize};
+use ui_text::{t, tf};
+
+/// 画面の言語。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiLanguage {
+    /// Windows の表示言語が日本語なら日本語、それ以外は英語
+    #[default]
+    Auto,
+    Japanese,
+    English,
+}
+
+impl UiLanguage {
+    pub const ALL: [UiLanguage; 3] = [Self::Auto, Self::Japanese, Self::English];
+
+    /// 言語の名前は、読めない言語の画面からでも戻せるように、その言語で書く
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => t("Windows に合わせる", "Same as Windows"),
+            Self::Japanese => "日本語",
+            Self::English => "English",
+        }
+    }
+
+    /// 以後の画面の文言を、この言語にする。
+    pub fn apply(self) {
+        ui_text::set_english(match self {
+            Self::Auto => !system_is_japanese(),
+            Self::Japanese => false,
+            Self::English => true,
+        });
+    }
+}
+
+#[cfg(windows)]
+fn system_is_japanese() -> bool {
+    const LANG_JAPANESE: u16 = 0x11;
+    // 下位 10 ビットが言語、上位は地域
+    // SAFETY: 引数の無い、値を返すだけの関数
+    unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == LANG_JAPANESE }
+}
+#[cfg(not(windows))]
+fn system_is_japanese() -> bool {
+    std::env::var("LANG").is_ok_and(|l| l.starts_with("ja"))
+}
 
 /// 拡大縮小の方法。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -28,11 +73,11 @@ impl ScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Original => "元のサイズ",
-            Self::FitWidth => "横を画面いっぱい",
-            Self::FitHeight => "縦を画面いっぱい",
-            Self::FitLonger => "長い方を画面いっぱい",
-            Self::FitShorter => "短い方を画面いっぱい",
+            Self::Original => t("元のサイズ", "Actual size"),
+            Self::FitWidth => t("横を画面いっぱい", "Fit width"),
+            Self::FitHeight => t("縦を画面いっぱい", "Fit height"),
+            Self::FitLonger => t("長い方を画面いっぱい", "Fit whole page"),
+            Self::FitShorter => t("短い方を画面いっぱい", "Fill window"),
         }
     }
 
@@ -61,8 +106,8 @@ impl OcrEngine {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Tesseract => "Tesseract.js（無料・PC内で処理）",
-            Self::Vision => "Google Cloud Vision（高精度・要APIキー）",
+            Self::Tesseract => t("Tesseract.js（無料・PC内で処理）", "Tesseract.js (free, runs on this PC)"),
+            Self::Vision => t("Google Cloud Vision（高精度・要APIキー）", "Google Cloud Vision (more accurate, needs an API key)"),
         }
     }
 }
@@ -90,9 +135,9 @@ impl TranslateApi {
     pub fn label(self) -> &'static str {
         match self {
             Self::DeepL => "DeepL",
-            Self::Google => "Google Cloud Translation（Basic）",
+            Self::Google => t("Google Cloud Translation（Basic）", "Google Cloud Translation (Basic)"),
             Self::Gemini => "Gemini",
-            Self::OpenAi => "OpenAI（ChatGPT）",
+            Self::OpenAi => t("OpenAI（ChatGPT）", "OpenAI (ChatGPT)"),
             Self::Claude => "Claude",
         }
     }
@@ -115,9 +160,9 @@ impl FileView {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Thumbnails => "サムネイル表示",
-            Self::List => "一覧表示",
-            Self::Names => "ファイル名表示",
+            Self::Thumbnails => t("サムネイル表示", "Thumbnails"),
+            Self::List => t("一覧表示", "List"),
+            Self::Names => t("ファイル名表示", "Names only"),
         }
     }
 }
@@ -137,7 +182,7 @@ impl BulkFormat {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Same => "元と同じ",
+            Self::Same => t("元と同じ", "Same as original"),
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
         }
@@ -147,6 +192,7 @@ impl BulkFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub ui_language: UiLanguage,
     /// 左クリック・右クリックで画像を移る
     pub click_nav: bool,
     /// クリックの向きを反転
@@ -204,7 +250,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        // 初めて起動したとき、英語の画面なら日本語から英語への翻訳にしておく
+        let (source, target) = if ui_text::english() { ("JA", "EN-US") } else { ("EN", "JA") };
         Self {
+            ui_language: UiLanguage::default(),
             click_nav: true,
             click_reverse: false,
             wheel_nav: true,
@@ -226,8 +275,8 @@ impl Default for Settings {
             openai_model: mtl_core::openai::MODELS[0].0.into(),
             claude_key: String::new(),
             claude_model: mtl_core::claude::MODELS[0].0.into(),
-            source_lang: "EN".into(),
-            target_lang: "JA".into(),
+            source_lang: source.into(),
+            target_lang: target.into(),
             ocr_engine: OcrEngine::default(),
             vision_key: String::new(),
             vertical_ja: true,
@@ -237,7 +286,7 @@ impl Default for Settings {
             file_view: FileView::default(),
             files_width: 230.0,
             thumb_cache_mb: 300,
-            save_suffix: "_翻訳".into(),
+            save_suffix: t("_翻訳", "_translated").into(),
             bulk_format: BulkFormat::default(),
             sort: SortOrder::default(),
         }
@@ -280,7 +329,16 @@ impl Settings {
         crate::exe_dir().join("MangaViewer-settings.toml")
     }
 
+    /// 読み込んで、画面の言語も合わせる。
     pub fn load() -> Self {
+        // 初期値は画面の言語で決まるので、先に Windows の言語にしておく
+        UiLanguage::Auto.apply();
+        let s = Self::read();
+        s.ui_language.apply();
+        s
+    }
+
+    fn read() -> Self {
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return Self::default() };
         toml::from_str(&text).unwrap_or_else(|_| {
             // 読めない設定（新しい版で保存したものなど）を上書きして、APIキーまで失わないように控えを取る
@@ -292,7 +350,7 @@ impl Settings {
     /// 保存する。書けなければ理由を返す（書き込み禁止の場所に置かれた場合など）。
     pub fn save(&self) -> Result<(), String> {
         let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(Self::path(), s).map_err(|e| format!("設定を保存できません（{}）: {e}", Self::path().display()))
+        std::fs::write(Self::path(), s).map_err(|e| tf!("設定を保存できません（{}）: {e}", "Could not save the settings ({}): {e}", Self::path().display()))
     }
 }
 
@@ -305,7 +363,8 @@ mod tests {
         let s = Settings { deepl_key: "k:fx".into(), binding: Binding::Left, ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
-        assert_eq!(toml::from_str::<Settings>("click_nav = false").unwrap().target_lang, "JA");
+        let old = toml::from_str::<Settings>("click_nav = false").unwrap();
+        assert_eq!((old.target_lang.as_str(), old.ui_language), ("JA", UiLanguage::Auto));
     }
 
     #[test]

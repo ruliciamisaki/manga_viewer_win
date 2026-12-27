@@ -23,6 +23,7 @@ use crate::settings_ui::{Builtin, SettingsWindow};
 use crate::thumbs::Thumbs;
 use crate::translate::{self, Input, Translator};
 use crate::APP_NAME;
+use ui_text::{t, tf};
 
 /// ダブルクリックを待つ時間。これを過ぎたら 1 回のクリックとして扱う。
 const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(300);
@@ -119,9 +120,8 @@ pub struct ViewerApp {
 }
 
 impl ViewerApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Vec<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, start: Vec<PathBuf>) -> Self {
         crate::fonts::install(&cc.egui_ctx);
-        let settings = Settings::load();
         let builtin = plugins::builtin_registry().decoders().map(|d| (d.id(), d.name(), d.extensions())).collect();
         let mut app = Self {
             files: FileList::default(),
@@ -212,7 +212,7 @@ impl ViewerApp {
                     self.book = Some(b);
                     self.page_changed();
                 }
-                Err(e) if e == book::NO_IMAGES && self.settings.show_files => {}
+                Err(e) if [book::NO_IMAGES.0, book::NO_IMAGES.1].contains(&&*e) && self.settings.show_files => {}
                 Err(e) => self.notice = Some(e),
             }
         }
@@ -369,10 +369,10 @@ impl ViewerApp {
 
     fn missing_key(&self) -> Option<&'static str> {
         if self.settings.translate_key().trim().is_empty() {
-            return Some("翻訳の APIキーが設定されていません。「表示 → 設定」で入力してください。");
+            return Some(t("翻訳の APIキーが設定されていません。「表示 → 設定」で入力してください。", "No API key is set for translation. Enter one in View > Settings."));
         }
         if self.settings.ocr_engine == OcrEngine::Vision && self.settings.vision_key.trim().is_empty() {
-            return Some("Google Cloud Vision の APIキーが設定されていません。「表示 → 設定」で入力してください。");
+            return Some(t("Google Cloud Vision の APIキーが設定されていません。「表示 → 設定」で入力してください。", "No API key is set for Google Cloud Vision. Enter one in View > Settings."));
         }
         None
     }
@@ -442,6 +442,10 @@ impl ViewerApp {
             != (new.translate_api, new.model(), &new.source_lang, &new.target_lang, new.ocr_engine, new.vertical_ja);
         let restyle = (&old.font_family, old.fill_opacity) != (&new.font_family, new.fill_opacity);
         let auto_on = new.auto_translate && !old.auto_translate;
+        let language = old.ui_language != new.ui_language;
+        if language {
+            new.ui_language.apply();
+        }
         if let Err(e) = new.save() {
             self.notice = Some(e);
         }
@@ -449,6 +453,19 @@ impl ViewerApp {
             self.translator.cancel();
             self.overlays.clear();
         }
+        if language {
+            // 作り置きしてある文を、新しい言語にする
+            if let Some(b) = &mut self.book {
+                for p in &mut b.pages {
+                    if let PageSource::Pdf(i) = p.source {
+                        p.entry.name = book::pdf_page_name(i);
+                    }
+                }
+            }
+            self.files.resort(self.book.as_ref(), self.settings.sort);
+            self.plugins.rescan(self.settings.susie_dir.as_deref());
+        }
+        let new = &self.settings;
         if old.thumb_cache_mb != new.thumb_cache_mb {
             self.thumbs.set_limit(new.thumb_cache_mb);
         }
@@ -476,9 +493,9 @@ impl ViewerApp {
         let title = match (self.page(self.current), &self.book) {
             (Some(p), Some(b)) => {
                 let of = b.title.as_ref().map(|t| format!("{t} - ")).unwrap_or_default();
-                format!("{of}{} ({}) - {APP_NAME}", p.entry.name, self.position())
+                format!("{of}{} ({}) - {}", p.entry.name, self.position(), APP_NAME.get())
             }
-            _ => APP_NAME.to_string(),
+            _ => APP_NAME.get().to_string(),
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -504,7 +521,7 @@ impl ViewerApp {
             exts.extend(ARCHIVE_EXTS);
             exts.push("pdf");
             exts.sort_unstable();
-            dlg.add_filter("画像・圧縮ファイル・PDF", &exts).add_filter("すべてのファイル", &["*"]).pick_files()
+            dlg.add_filter(t("画像・圧縮ファイル・PDF", "Images, archives and PDFs"), &exts).add_filter(t("すべてのファイル", "All files"), &["*"]).pick_files()
         };
         if let Some(paths) = picked {
             self.open(paths, ctx);
@@ -535,8 +552,8 @@ impl ViewerApp {
             .map_err(|e| e.to_string())
             .and_then(|mut f| rgv_formats::save::save(&img.image, format, &mut f));
         self.notice = Some(match result {
-            Ok(()) => format!("{} に保存しました。", path.display()),
-            Err(e) => format!("保存できませんでした: {e}"),
+            Ok(()) => tf!("{} に保存しました。", "Saved to {}.", path.display()),
+            Err(e) => tf!("保存できませんでした: {e}", "Could not save: {e}"),
         });
     }
 
@@ -556,7 +573,7 @@ impl ViewerApp {
             let (Some(Ok(shown)), Some(Overlay::Text { png, .. })) = (self.images.get(&page.source), self.overlays.get(&page.source)) else { continue };
             let (stem, ext) = save::split_name(page, self.book.as_ref().and_then(|b| b.title.as_deref()));
             let ext = save::format_of(&ext).map_or("png".to_string(), |_| ext.to_lowercase());
-            let mut kinds = vec![("PNG", "png"), ("JPEG", "jpg"), ("WebP（可逆）", "webp"), ("BMP", "bmp"), ("TIFF", "tif")];
+            let mut kinds = vec![("PNG", "png"), ("JPEG", "jpg"), (t("WebP（可逆）", "WebP (lossless)"), "webp"), ("BMP", "bmp"), ("TIFF", "tif")];
             // 元と同じ形式を先頭に置く（初めに選ばれる）
             kinds.sort_by_key(|(_, e)| save::format_of(e) != save::format_of(&ext));
             let mut dlg = rfd::FileDialog::new().set_file_name(format!("{stem}{}.{ext}", self.settings.save_suffix));
@@ -576,11 +593,11 @@ impl ViewerApp {
             });
             let result = translate::decode_overlay(png)
                 .and_then(|o| save::compose(&shown.image, &o))
-                .ok_or_else(|| "訳文を重ねられません".to_string())
+                .ok_or_else(|| t("訳文を重ねられません", "Could not overlay the translation").to_string())
                 .and_then(|img| save::write(&img, format, &path, confirmed));
             messages.push(match result {
-                Ok(()) => format!("{} に保存しました。", path.display()),
-                Err(e) => format!("保存できませんでした: {e}"),
+                Ok(()) => tf!("{} に保存しました。", "Saved to {}.", path.display()),
+                Err(e) => tf!("保存できませんでした: {e}", "Could not save: {e}"),
             });
         }
         if !messages.is_empty() {
@@ -626,9 +643,13 @@ impl ViewerApp {
         if items.is_empty() {
             self.settings.show_files = true;
             self.notice = Some(
-                "左のファイル一覧で、翻訳済みの画像（「訳」の印が付いたもの）を選んでください。\n\
-                 Ctrl を押しながらのクリックで 1 枚ずつ、Shift で範囲、一覧の上で Ctrl+A を押すとすべて選べます。"
-                    .into(),
+                t(
+                    "左のファイル一覧で、翻訳済みの画像（「訳」の印が付いたもの）を選んでください。\n\
+                     Ctrl を押しながらのクリックで 1 枚ずつ、Shift で範囲、一覧の上で Ctrl+A を押すとすべて選べます。",
+                    "Select translated images (marked with \"T\") in the file list on the left.\n\
+                     Ctrl+click adds one image, Shift selects a range, and Ctrl+A over the list selects them all.",
+                )
+                .into(),
             );
             return;
         }
@@ -639,33 +660,33 @@ impl ViewerApp {
         let Some(dlg) = &mut self.bulk_dialog else { return };
         let s = &mut self.settings;
         let (mut open, mut go) = (true, false);
-        let window = egui::Window::new("翻訳済画像を一括保存").open(&mut open).collapsible(false).resizable(false);
+        let window = egui::Window::new(t("翻訳済画像を一括保存", "Save translated images")).id(egui::Id::unique("bulk save")).open(&mut open).collapsible(false).resizable(false);
         window.pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(format!("{} 枚を保存します。", dlg.items.len()));
+            ui.label(tf!("{} 枚を保存します。", "Images to save: {}", dlg.items.len()));
             if dlg.untranslated > 0 {
-                ui.weak(format!("選んだうち {} 枚は、翻訳していないか文字が無いため除きます。", dlg.untranslated));
+                ui.weak(tf!("選んだうち {} 枚は、翻訳していないか文字が無いため除きます。", "Selected images left out because they are not translated or have no text: {}", dlg.untranslated));
             }
             ui.add_space(6.0);
             egui::Grid::new("bulk").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("名前の後ろに付ける文字");
+                ui.label(t("名前の後ろに付ける文字", "Text added to the name"));
                 ui.add(egui::TextEdit::singleline(&mut s.save_suffix).desired_width(200.0));
                 ui.end_row();
-                ui.label("形式");
+                ui.label(t("形式", "Format"));
                 ui.horizontal(|ui| {
                     for f in BulkFormat::ALL {
                         ui.radio_value(&mut s.bulk_format, f, f.label());
                     }
                 });
                 ui.end_row();
-                ui.label("保存先");
+                ui.label(t("保存先", "Save in"));
                 ui.horizontal(|ui| {
                     let text = match &dlg.dir {
                         Some(d) => d.display().to_string(),
                         None if dlg.items[0].book.is_some() => dlg.items[0].dir.display().to_string(),
-                        None => "元の画像と同じ場所".into(),
+                        None => t("元の画像と同じ場所", "Same folder as the originals").into(),
                     };
-                    if ui.button("変更…").clicked() {
+                    if ui.button(t("変更…", "Change...")).clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_directory(&dlg.items[0].dir).pick_folder() {
                             dlg.dir = Some(d);
                         }
@@ -674,20 +695,20 @@ impl ViewerApp {
                 });
                 ui.end_row();
             });
-            ui.checkbox(&mut dlg.overwrite, "同じ名前のファイルがあれば上書きする");
+            ui.checkbox(&mut dlg.overwrite, t("同じ名前のファイルがあれば上書きする", "Overwrite files with the same name"));
             let (stem, ext) = save::split_name(&dlg.items[0].page, dlg.items[0].book.as_deref());
             let ext = match s.bulk_format {
                 BulkFormat::Same if save::format_of(&ext).is_some() => ext,
                 BulkFormat::Jpeg => "jpg".into(),
                 _ => "png".into(),
             };
-            ui.add(egui::Label::new(egui::RichText::new(format!("例: {stem}{}.{ext}", s.save_suffix)).weak()).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(tf!("例: {stem}{}.{ext}", "Example: {stem}{}.{ext}", s.save_suffix)).weak()).truncate());
             let bad = save::bad_char(&s.save_suffix);
             if let Some(c) = bad {
-                ui.colored_label(Color32::from_rgb(230, 90, 90), format!("「{c}」はファイル名に使えません。"));
+                ui.colored_label(Color32::from_rgb(230, 90, 90), tf!("「{c}」はファイル名に使えません。", "\"{c}\" cannot be used in a file name."));
             }
             ui.add_space(6.0);
-            go = ui.add_enabled(bad.is_none(), egui::Button::new("保存")).clicked();
+            go = ui.add_enabled(bad.is_none(), egui::Button::new(t("保存", "Save"))).clicked();
         });
         if go {
             let Some(dlg) = self.bulk_dialog.take() else { return };
@@ -763,46 +784,46 @@ impl ViewerApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("ファイル", |ui| {
-                if ui.button("開く…").clicked() {
+            ui.menu_button(t("ファイル", "File"), |ui| {
+                if ui.button(t("開く…", "Open...")).clicked() {
                     ui.close();
                     self.open_dialog(ctx, false);
                 }
-                if ui.button("フォルダを開く…").clicked() {
+                if ui.button(t("フォルダを開く…", "Open folder...")).clicked() {
                     ui.close();
                     self.open_dialog(ctx, true);
                 }
-                if ui.add_enabled(self.current_decoded().is_some(), egui::Button::new("名前を付けて保存…")).clicked() {
+                if ui.add_enabled(self.current_decoded().is_some(), egui::Button::new(t("名前を付けて保存…", "Save as..."))).clicked() {
                     ui.close();
                     self.start_save();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.translated_pages().is_empty(), egui::Button::new("翻訳済画像を保存…")).clicked() {
+                if ui.add_enabled(!self.translated_pages().is_empty(), egui::Button::new(t("翻訳済画像を保存…", "Save translated image..."))).clicked() {
                     ui.close();
                     self.save_translated();
                 }
                 let any = self.bulk_job.is_none() && self.overlays.values().any(|o| matches!(o, Overlay::Text { .. }));
-                if ui.add_enabled(any, egui::Button::new("翻訳済画像を一括保存…")).clicked() {
+                if ui.add_enabled(any, egui::Button::new(t("翻訳済画像を一括保存…", "Save translated images in bulk..."))).clicked() {
                     ui.close();
                     self.start_bulk_save();
                 }
                 ui.separator();
-                if ui.button("終了").clicked() {
+                if ui.button(t("終了", "Exit")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("表示", |ui| {
-                if ui.button("全画面").clicked() {
+            ui.menu_button(t("表示", "View"), |ui| {
+                if ui.button(t("全画面", "Full screen")).clicked() {
                     ui.close();
                     self.toggle_fullscreen(ctx);
                 }
-                if ui.button("設定…").clicked() {
+                if ui.button(t("設定…", "Settings...")).clicked() {
                     ui.close();
                     self.settings_window.open = true;
                 }
             });
-            ui.menu_button("ヘルプ", |ui| {
-                if ui.button("このソフトについて").clicked() {
+            ui.menu_button(t("ヘルプ", "Help"), |ui| {
+                if ui.button(t("このソフトについて", "About")).clicked() {
                     ui.close();
                     self.show_about = true;
                 }
@@ -812,15 +833,15 @@ impl ViewerApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let tip = if self.settings.show_files { "ファイル一覧をしまう" } else { "ファイル一覧を出す" };
+            let tip = if self.settings.show_files { t("ファイル一覧をしまう", "Hide the file list") } else { t("ファイル一覧を出す", "Show the file list") };
             files::toggle_button(ui, &mut self.settings.show_files).on_hover_text(tip);
             ui.separator();
             let has = self.count() > 0;
             let buttons = [
-                ("◀◀", "先頭のページへ", Nav::First),
-                ("◀", "前のページへ", Nav::Prev),
-                ("▶", "次のページへ", Nav::Next),
-                ("▶▶", "末尾のページへ", Nav::Last),
+                ("◀◀", t("先頭のページへ", "First page"), Nav::First),
+                ("◀", t("前のページへ", "Previous page"), Nav::Prev),
+                ("▶", t("次のページへ", "Next page"), Nav::Next),
+                ("▶▶", t("末尾のページへ", "Last page"), Nav::Last),
             ];
             for (icon, tip, nav) in buttons {
                 if ui.add_enabled(has, egui::Button::new(icon)).on_hover_text(tip).clicked() {
@@ -829,26 +850,26 @@ impl ViewerApp {
             }
             ui.separator();
             let s = &mut self.settings;
-            select(ui, "sort", "並び順", &mut s.sort, SortOrder::ALL.map(|(o, _)| o), SortOrder::label);
-            select(ui, "scale", "表示サイズ", &mut s.scale_mode, ScaleMode::ALL, ScaleMode::label);
-            ui.checkbox(&mut s.aspect_correction, "縦横比補正");
-            select(ui, "binding", "開き方向", &mut s.binding, Binding::ALL, Binding::label);
-            select(ui, "pages", "2ページ表示", &mut s.page_mode, PageMode::ALL, PageMode::label);
+            select(ui, "sort", t("並び順", "Sort order"), &mut s.sort, SortOrder::ALL.map(|(o, _)| o), SortOrder::label);
+            select(ui, "scale", t("表示サイズ", "Display size"), &mut s.scale_mode, ScaleMode::ALL, ScaleMode::label);
+            ui.checkbox(&mut s.aspect_correction, t("縦横比補正", "Aspect correction"));
+            select(ui, "binding", t("開き方向", "Reading direction"), &mut s.binding, Binding::ALL, Binding::label);
+            select(ui, "pages", t("2ページ表示", "Two-page view"), &mut s.page_mode, PageMode::ALL, PageMode::label);
             ui.separator();
 
             let (label, tip) = if self.translator.is_running() {
-                ("中止", "翻訳をやめる（T）")
+                (t("中止", "Stop"), t("翻訳をやめる（T）", "Stop translating (T)"))
             } else if self.translated() && !self.show_original {
-                ("原文", "原文を表示する（T）")
+                (t("原文", "Original"), t("原文を表示する（T）", "Show the original (T)"))
             } else {
-                ("翻訳", "表示中のページを翻訳する（T）")
+                (t("翻訳", "Translate"), t("表示中のページを翻訳する（T）", "Translate the pages on screen (T)"))
             };
             // 文字が変わっても、ボタンの幅は変えない
             let button = egui::Button::new(label).min_size(Vec2::new(44.0, 0.0));
             if ui.add_enabled(has, button).on_hover_text(tip).clicked() {
                 self.translate_button();
             }
-            ui.checkbox(&mut self.settings.auto_translate, "オート翻訳");
+            ui.checkbox(&mut self.settings.auto_translate, t("オート翻訳", "Auto-translate"));
         });
     }
 
@@ -860,11 +881,11 @@ impl ViewerApp {
             }
             if self.opening.is_some() || self.displayed != self.target() {
                 ui.spinner();
-                ui.label("読み込み中…");
+                ui.label(t("読み込み中…", "Loading..."));
             }
             if let Some(j) = &self.bulk_job {
                 ui.spinner();
-                ui.label(format!("保存中… {}/{}", j.done, j.total));
+                ui.label(tf!("保存中… {}/{}", "Saving... {}/{}", j.done, j.total));
                 ui.separator();
             }
             if let Some(note) = self.translator.note(&self.settings) {
@@ -880,10 +901,10 @@ impl ViewerApp {
                     }
                 }
                 match self.overlays.get(&p.source) {
-                    Some(Overlay::Empty) => _ = ui.weak("（文字が見つかりませんでした）"),
+                    Some(Overlay::Empty) => _ = ui.weak(t("（文字が見つかりませんでした）", "(no text found)")),
                     Some(Overlay::Failed(e)) => {
                         let short: String = e.chars().take(60).collect();
-                        ui.colored_label(Color32::from_rgb(230, 90, 90), format!("翻訳に失敗: {short}")).on_hover_text(e);
+                        ui.colored_label(Color32::from_rgb(230, 90, 90), tf!("翻訳に失敗: {short}", "Translation failed: {short}")).on_hover_text(e);
                     }
                     _ => {}
                 }
@@ -895,16 +916,16 @@ impl ViewerApp {
         let d = &s.decoded;
         let mut text = format!("{}  {}x{}", page.entry.name, s.image.width(), s.image.height());
         if !d.aspect.is_square() {
-            text += &format!("  ドット比 {}:{}", d.aspect.x, d.aspect.y);
+            text += &tf!("  ドット比 {}:{}", "  pixel ratio {}:{}", d.aspect.x, d.aspect.y);
             if !self.settings.aspect_correction {
-                text += "（補正なし）";
+                text += t("（補正なし）", " (not corrected)");
             }
         }
         if let Some(c) = &d.comment {
             let c = encoding_rs::SHIFT_JIS.decode(c).0;
             let c = c.trim();
             if !c.is_empty() {
-                text += &format!("  「{c}」");
+                text += &tf!("  「{c}」", "  \"{c}\"");
             }
         }
         text
@@ -1037,14 +1058,14 @@ impl ViewerApp {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
-                "画像・フォルダ・圧縮ファイル・PDF をここへドラッグ＆ドロップしてください",
+                t("画像・フォルダ・圧縮ファイル・PDF をここへドラッグ＆ドロップしてください", "Drag and drop images, a folder, an archive or a PDF here"),
                 egui::FontId::proportional(16.0),
                 Color32::GRAY,
             );
         }
 
         if self.translator.is_running() {
-            banner(ui, area, "翻訳中……");
+            banner(ui, area, t("翻訳中……", "Translating..."));
         }
 
         // クリック（開き方向で向きが変わる。設定で反転・無効）
@@ -1089,7 +1110,8 @@ impl ViewerApp {
         self.bulk_window(ctx);
 
         if let Some(n) = self.notice.clone() {
-            egui::Window::new("お知らせ")
+            egui::Window::new(t("お知らせ", "Notice"))
+                .id(egui::Id::unique("notice"))
                 .collapsible(false)
                 .resizable(false)
                 .order(egui::Order::Foreground)
@@ -1104,16 +1126,16 @@ impl ViewerApp {
 
         if self.show_about {
             let mut open = true;
-            egui::Window::new("このソフトについて").open(&mut open).resizable(false).show(ctx, |ui| {
-                ui.heading(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
-                ui.label("画像・圧縮ファイル・PDF を表示し、訳文を重ねるビューア");
+            egui::Window::new(t("このソフトについて", "About")).id(egui::Id::unique("about")).open(&mut open).resizable(false).show(ctx, |ui| {
+                ui.heading(format!("{} {}", APP_NAME.get(), env!("CARGO_PKG_VERSION")));
+                ui.label(t("画像・圧縮ファイル・PDF を表示し、訳文を重ねるビューア", "A viewer for images, archives and PDFs that overlays translations"));
                 ui.separator();
-                ui.label("国産画像形式の原作者の皆様に感謝いたします。");
-                ui.label("・Pi / PIC: やなぎさわ 氏");
-                ui.label("・MAG (MAKI02): まきちゃんNET（Woody RINN 氏ほか）");
+                ui.label(t("国産画像形式の原作者の皆様に感謝いたします。", "With thanks to the authors of these Japanese image formats:"));
+                ui.label(t("・Pi / PIC: やなぎさわ 氏", "- Pi / PIC: Yanagisawa"));
+                ui.label(t("・MAG (MAKI02): まきちゃんNET（Woody RINN 氏ほか）", "- MAG (MAKI02): Maki-chan NET (Woody RINN and others)"));
                 ui.separator();
-                ui.label("文字認識: Tesseract.js ／ PDF: PDFium ／ RAR: UnRAR");
-                ui.label("各ライセンスは licenses フォルダにあります。");
+                ui.label(t("文字認識: Tesseract.js ／ PDF: PDFium ／ RAR: UnRAR", "Text recognition: Tesseract.js / PDF: PDFium / RAR: UnRAR"));
+                ui.label(t("各ライセンスは licenses フォルダにあります。", "The licenses are in the licenses folder."));
             });
             self.show_about = open;
         }
@@ -1121,7 +1143,8 @@ impl ViewerApp {
         if let Some(dlg) = &mut self.save_dialog {
             let mut open = true;
             let mut chosen = None;
-            egui::Window::new("保存する形式")
+            egui::Window::new(t("保存する形式", "Save format"))
+                .id(egui::Id::unique("save format"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -1138,8 +1161,8 @@ impl ViewerApp {
                         }
                     }
                     ui.separator();
-                    ui.label("縦横比補正は保存には反映されません（元のドットのまま保存します）。");
-                    if ui.button("保存先を選ぶ…").clicked() {
+                    ui.label(t("縦横比補正は保存には反映されません（元のドットのまま保存します）。", "Aspect ratio correction is not applied to the saved file (the original pixels are kept)."));
+                    if ui.button(t("保存先を選ぶ…", "Choose where to save...")).clicked() {
                         chosen = Some(dlg.format);
                     }
                 });
@@ -1252,13 +1275,13 @@ impl eframe::App for ViewerApp {
 
 /// 一括保存の結果。
 fn report(r: &save::Report) -> String {
-    let mut lines = vec![format!("{} 枚を保存しました。", r.saved)];
+    let mut lines = vec![tf!("{} 枚を保存しました。", "Images saved: {}", r.saved)];
     if r.existing > 0 {
-        lines.push(format!("同じ名前のファイルがあったため、{} 枚は保存しませんでした。", r.existing));
+        lines.push(tf!("同じ名前のファイルがあったため、{} 枚は保存しませんでした。", "Not saved because a file with the same name exists: {}", r.existing));
     }
     if !r.failed.is_empty() {
-        lines.push(format!("{} 枚は保存できませんでした。", r.failed.len()));
-        lines.extend(r.failed.iter().take(5).map(|f| format!("・{f}")));
+        lines.push(tf!("{} 枚は保存できませんでした。", "Could not be saved: {}", r.failed.len()));
+        lines.extend(r.failed.iter().take(5).map(|f| tf!("・{f}", "- {f}")));
     }
     lines.join("\n")
 }

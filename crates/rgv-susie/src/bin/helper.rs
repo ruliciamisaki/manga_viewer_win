@@ -6,6 +6,7 @@
 
 #[cfg(windows)]
 fn main() {
+    ui_text::set_english(std::env::var(rgv_susie::LANG_ENV).is_ok_and(|v| v == "en"));
     win::run();
 }
 
@@ -24,6 +25,7 @@ mod win {
 
     use rgv_susie::dib::dib_to_rgba;
     use rgv_susie::proto::*;
+    use ui_text::{t, tf};
 
     type Handle = *mut c_void;
 
@@ -61,12 +63,12 @@ mod win {
         unsafe {
             let m = LoadLibraryW(wide.as_ptr());
             if m.is_null() {
-                return Err(format!("読み込めません: {}", io::Error::last_os_error()));
+                return Err(tf!("読み込めません: {}", "Could not load it: {}", io::Error::last_os_error()));
             }
             let get = |name: &[u8]| GetProcAddress(m, name.as_ptr());
             let gi = get(b"GetPluginInfo\0");
             if gi.is_null() {
-                return Err("GetPluginInfo がありません（Susie プラグインではない）".into());
+                return Err(t("GetPluginInfo がありません（Susie プラグインではない）", "GetPluginInfo is missing (not a Susie plug-in)").into());
             }
             let is = get(b"IsSupported\0");
             let gp = get(b"GetPicture\0");
@@ -112,7 +114,7 @@ mod win {
     }
 
     fn decode(p: &Plugin, name: &str, data: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-        let gp = p.get_picture.ok_or("GetPicture がありません")?;
+        let gp = p.get_picture.ok_or(t("GetPicture がありません", "GetPicture is missing"))?;
         if let Some(is) = p.is_supported {
             // 先頭 2KB を渡す（足りなければ 0 で埋める）
             let mut head = vec![0u8; 2048];
@@ -132,7 +134,7 @@ mod win {
             if r != 0 || hinfo.is_null() || hbits.is_null() {
                 free(hinfo);
                 free(hbits);
-                return Err(format!("GetPicture が失敗しました（{r}）"));
+                return Err(tf!("GetPicture が失敗しました（{r}）", "GetPicture failed ({r})"));
             }
             let info = copy_local(hinfo);
             let bits = copy_local(hbits);
