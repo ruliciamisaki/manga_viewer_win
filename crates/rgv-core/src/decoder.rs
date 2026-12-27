@@ -1,4 +1,5 @@
 use crate::{PixelAspect, RgbaImage};
+use ui_text::{t, tf};
 
 /// 読み込み結果。
 #[derive(Debug, Clone)]
@@ -34,10 +35,10 @@ pub enum DecodeError {
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotThisFormat => write!(f, "この形式のファイルではありません"),
-            Self::Unsupported(s) => write!(f, "対応していない種類です: {s}"),
-            Self::Corrupt(s) => write!(f, "データが壊れています: {s}"),
-            Self::MissingSibling(s) => write!(f, "関連ファイルが見つかりません: {s}"),
+            Self::NotThisFormat => f.write_str(t("この形式のファイルではありません", "The file is not in this format")),
+            Self::Unsupported(s) => f.write_str(&tf!("対応していない種類です: {s}", "Unsupported variant: {s}")),
+            Self::Corrupt(s) => f.write_str(&tf!("データが壊れています: {s}", "The data is damaged: {s}")),
+            Self::MissingSibling(s) => f.write_str(&tf!("関連ファイルが見つかりません: {s}", "A companion file is missing: {s}")),
         }
     }
 }

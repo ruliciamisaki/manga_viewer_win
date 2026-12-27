@@ -12,6 +12,7 @@
 use rgv_core::{BitReader, DecodeError, Decoded, Decoder, PixelAspect, RgbaImage, Sniff, Source};
 
 use crate::common::{be16, byte, check_size, expand_bits, skip_comment};
+use ui_text::{t, tf};
 
 pub struct PicDecoder;
 
@@ -86,7 +87,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
         2 => Machine::FmTowns,
         3 => Machine::Mac,
         0x0F => Machine::Generic,
-        t => return Err(DecodeError::Unsupported(format!("機種タイプ {t}"))),
+        t => return Err(DecodeError::Unsupported(tf!("機種タイプ {t}", "machine type {t}"))),
     };
     let mode = type_mode >> 4;
     let bits = be16(d, p + 1)? as u32;
@@ -121,7 +122,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
         (Machine::Generic, 16) => (ColorLayout::X68k16, true),
         (Machine::Generic, 24) => (ColorLayout::Grb888, true),
         (m, b) => {
-            return Err(DecodeError::Unsupported(format!("{m:?} の {b} ビット色")));
+            return Err(DecodeError::Unsupported(tf!("{m:?} の {b} ビット色", "{b}-bit color on {m:?}")));
         }
     };
 
@@ -155,7 +156,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
 
     let mut warnings = Vec::new();
     if br.overrun_bits() > 64 {
-        warnings.push("データが途中で切れています".to_string());
+        warnings.push(t("データが途中で切れています", "The data is cut off").to_string());
     }
 
     let image = if va_fake256 {

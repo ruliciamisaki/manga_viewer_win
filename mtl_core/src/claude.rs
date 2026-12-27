@@ -5,15 +5,16 @@ use std::time::Duration;
 
 use crate::api::{ApiError, agent, busy, receive};
 use crate::speaker::Model;
+use ui_text::{t, Text};
 
 pub const ENDPOINT: &str = "https://api.anthropic.com/v1";
 const VERSION: &str = "2026-10-21";
 
 /// 選べるモデル (id, 表示名)
-pub const MODELS: [(&str, &str); 3] = [
-    ("claude-opus-5-6", "Claude Opus 5.6（標準）"),
-    ("claude-sonnet-5-6", "Claude Sonnet 5.6（安い）"),
-    ("claude-haiku-5-5", "Claude Haiku 5.5（最も安い）"),
+pub const MODELS: [(&str, Text); 3] = [
+    ("claude-opus-5-6", Text("Claude Opus 5.6（標準）", "Claude Opus 5.6 (standard)")),
+    ("claude-sonnet-5-6", Text("Claude Sonnet 5.6（安い）", "Claude Sonnet 5.6 (low cost)")),
+    ("claude-haiku-5-5", Text("Claude Haiku 5.5（最も安い）", "Claude Haiku 5.5 (lowest cost)")),
 ];
 
 const SERVICE: &str = "Claude";
@@ -66,11 +67,11 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
         return Ok(v);
     }
     let why = match status {
-        401 => "APIキーが無効です",
-        402 => "残高か支払い方法に問題があります。Claude Console の Billing の画面を確かめてください",
-        403 => "このキーでは使えません（地域や権限の制限）",
-        404 => "このモデルは、このキーでは使えません。別のモデルをお試しください",
-        429 => "短い間に使いすぎたか、利用額の上限に達しました。少し待っても直らなければ、Claude Console で上限を確かめてください",
+        401 => t("APIキーが無効です", "The API key is not valid"),
+        402 => t("残高か支払い方法に問題があります。Claude Console の Billing の画面を確かめてください", "There is a problem with your balance or payment method. Check the Billing page in Claude Console"),
+        403 => t("このキーでは使えません（地域や権限の制限）", "This key cannot be used (region or permission restrictions)"),
+        404 => t("このモデルは、このキーでは使えません。別のモデルをお試しください", "This key cannot use this model. Please try another model"),
+        429 => t("短い間に使いすぎたか、利用額の上限に達しました。少し待っても直らなければ、Claude Console で上限を確かめてください", "Too many requests in a short time, or your spending limit has been reached. If waiting does not help, check your limits in Claude Console"),
         500.. => return Err(busy(SERVICE, status)),
         _ => {
             let m: String = v["error"]["message"].as_str().unwrap_or(&text).chars().take(120).collect();
@@ -82,8 +83,8 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
 
 fn answer(v: &Value) -> Result<String, String> {
     match v["stop_reason"].as_str() {
-        Some("refusal") => return Err("Claude: このページは Anthropic の安全基準により断られました".into()),
-        Some("max_tokens") => return Err("Claude: 応答が長すぎて途中で切れました".into()),
+        Some("refusal") => return Err(t("Claude: このページは Anthropic の安全基準により断られました", "Claude: this page was declined under Anthropic's safety policy").into()),
+        Some("max_tokens") => return Err(t("Claude: 応答が長すぎて途中で切れました", "Claude: the reply was too long and was cut off").into()),
         _ => {}
     }
     Ok(v["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect())

@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use crate::api::{ApiError, agent, google_json};
 use crate::speaker::Model;
+use ui_text::{t, tf, Text};
 
 pub const ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 
 /// 無料枠で使えるモデル (id, 表示名)
-pub const MODELS: [(&str, &str); 3] = [
-    ("gemini-3.8-flash", "Gemini 3.8 Flash（標準）"),
-    ("gemini-3.6-flash", "Gemini 3.6 Flash"),
-    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite（軽い・速い）"),
+pub const MODELS: [(&str, Text); 3] = [
+    ("gemini-3.8-flash", Text("Gemini 3.8 Flash（標準）", "Gemini 3.8 Flash (standard)")),
+    ("gemini-3.6-flash", Text("Gemini 3.6 Flash", "Gemini 3.6 Flash")),
+    ("gemini-3.5-flash-lite", Text("Gemini 3.5 Flash-Lite（軽い・速い）", "Gemini 3.5 Flash-Lite (light and fast)")),
 ];
 
 const SERVICE: &str = "Gemini";
@@ -58,18 +59,18 @@ impl Model for Gemini<'_> {
 
 fn answer(v: &Value) -> Result<String, String> {
     if let Some(r) = v["promptFeedback"]["blockReason"].as_str() {
-        return Err(format!("Gemini: このページは Google の安全基準により断られました（{r}）"));
+        return Err(tf!("Gemini: このページは Google の安全基準により断られました（{r}）", "Gemini: this page was declined under Google's safety policy ({r})"));
     }
     let c = &v["candidates"][0];
     let text: String =
         c["content"]["parts"].as_array().into_iter().flatten().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str()).collect();
     match c["finishReason"].as_str() {
         None | Some("STOP") => Ok(text),
-        Some("MAX_TOKENS") => Err("Gemini: 応答が長すぎて途中で切れました".into()),
+        Some("MAX_TOKENS") => Err(t("Gemini: 応答が長すぎて途中で切れました", "Gemini: the reply was too long and was cut off").into()),
         Some(r @ ("SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII")) => {
-            Err(format!("Gemini: このページは Google の安全基準により断られました（{r}）"))
+            Err(tf!("Gemini: このページは Google の安全基準により断られました（{r}）", "Gemini: this page was declined under Google's safety policy ({r})"))
         }
-        Some(r) => Err(format!("Gemini: 翻訳が途中で終わりました（{r}）")),
+        Some(r) => Err(tf!("Gemini: 翻訳が途中で終わりました（{r}）", "Gemini: the translation stopped partway ({r})")),
     }
 }
 

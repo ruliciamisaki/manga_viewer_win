@@ -4,6 +4,7 @@ use std::io::Cursor;
 
 use image::{ImageFormat, ImageReader};
 use rgv_core::{DecodeError, Decoded, Decoder, RgbaImage, Sniff, Source};
+use ui_text::t;
 
 struct ImageRsDecoder {
     format: ImageFormat,
@@ -74,7 +75,7 @@ impl Decoder for ImageRsDecoder {
             .into_rgba8();
         let (w, h) = img.dimensions();
         let image = RgbaImage::from_raw(w, h, img.into_raw())
-            .ok_or_else(|| DecodeError::Corrupt("画素数が合いません".into()))?;
+            .ok_or_else(|| DecodeError::Corrupt(t("画素数が合いません", "the pixel count does not match").into()))?;
         Ok(Decoded::new(image))
     }
 }

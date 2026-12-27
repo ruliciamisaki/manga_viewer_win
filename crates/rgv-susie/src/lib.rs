@@ -20,9 +20,13 @@ use std::time::Duration;
 use rgv_core::{DecodeError, Decoded, Decoder, RgbaImage, Sniff, Source};
 
 use proto::*;
+use ui_text::{t, tf};
 
 /// 1 枚の読み込みにかけてよい時間。過ぎたら補助プログラムを止める。
 const DECODE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 補助プログラムに画面の言語を伝える環境変数。値が "en" なら英語
+pub const LANG_ENV: &str = "MANGA_VIEWER_LANG";
 
 /// プラグインの種類（DLL のビット数）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +90,8 @@ struct Proc {
     child: Arc<Mutex<Child>>,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    /// 起動したときの画面の言語
+    english: bool,
 }
 
 /// 補助プログラムを 1 つ持ち、必要になったら起動し、壊れたら起動し直す。
@@ -101,8 +107,9 @@ impl Helper {
     }
 
     fn missing(&self) -> String {
-        format!(
+        tf!(
             "{} 用の補助プログラム（rgv-susie{}.exe）が見つかりません",
+            "The {} helper program (rgv-susie{}.exe) was not found",
             self.bits.label(),
             if self.bits == Bits::X86 { "32" } else { "64" }
         )
@@ -117,9 +124,15 @@ impl Helper {
     ) -> Result<T, String> {
         let exe = self.exe.as_ref().ok_or_else(|| self.missing())?;
         let mut guard = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        // 画面の言語が変わっていたら、エラーの文もその言語になるように起動し直す
+        if let Some(p) = guard.take_if(|p| p.english != ui_text::english()) {
+            kill(&p.child);
+        }
         if guard.is_none() {
+            let english = ui_text::english();
             let mut cmd = Command::new(exe);
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            cmd.env(LANG_ENV, if english { "en" } else { "ja" });
             #[cfg(windows)]
             {
                 // 黒いコンソール窓を出さない（CREATE_NO_WINDOW）
@@ -128,15 +141,15 @@ impl Helper {
             }
             let mut child = cmd
                 .spawn()
-                .map_err(|e| format!("補助プログラムを起動できません: {e}"))?;
+                .map_err(|e| tf!("補助プログラムを起動できません: {e}", "Could not start the helper program: {e}"))?;
             let stdin = BufWriter::new(child.stdin.take().expect("stdin"));
             let stdout = BufReader::new(child.stdout.take().expect("stdout"));
-            *guard = Some(Proc { child: Arc::new(Mutex::new(child)), stdin, stdout });
+            *guard = Some(Proc { child: Arc::new(Mutex::new(child)), stdin, stdout, english });
         }
         let mut p = guard.take().expect("proc");
         if let Err(e) = send(&mut p.stdin).and_then(|_| p.stdin.flush()) {
             kill(&p.child);
-            return Err(format!("補助プログラムへの送信に失敗しました: {e}"));
+            return Err(tf!("補助プログラムへの送信に失敗しました: {e}", "Could not send data to the helper program: {e}"));
         }
         // 返事は別スレッドで待ち、時間切れなら止める
         let (tx, rx) = mpsc::channel();
@@ -147,16 +160,16 @@ impl Helper {
         });
         match rx.recv_timeout(timeout) {
             Ok((Ok(v), stdout)) => {
-                *guard = Some(Proc { child: p.child, stdin: p.stdin, stdout });
+                *guard = Some(Proc { child: p.child, stdin: p.stdin, stdout, english: p.english });
                 Ok(v)
             }
             Ok((Err(e), _)) => {
                 kill(&p.child);
-                Err(format!("補助プログラムが応答しません（プラグインが落ちた可能性があります）: {e}"))
+                Err(tf!("補助プログラムが応答しません（プラグインが落ちた可能性があります）: {e}", "The helper program is not responding (the plug-in may have crashed): {e}"))
             }
             Err(_) => {
                 kill(&p.child);
-                Err("プラグインの処理が時間内に終わりませんでした".into())
+                Err(t("プラグインの処理が時間内に終わりませんでした", "The plug-in did not finish in time").into())
             }
         }
     }
@@ -257,7 +270,7 @@ impl Host {
         let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let bits = std::fs::read(path).ok().and_then(|d| pe_bits(&d));
         let info = match bits {
-            None => Err("Windows の DLL ではないか、対応していない種類です".into()),
+            None => Err(t("Windows の DLL ではないか、対応していない種類です", "Not a Windows DLL, or an unsupported kind").into()),
             Some(b) => {
                 let p = path.to_string_lossy().into_owned();
                 self.helper(b)
@@ -280,7 +293,7 @@ impl Host {
 
     /// プラグインで読む。読めない形式なら `Ok(None)`。
     pub fn decode(&self, entry: &PluginEntry, name: &str, data: &[u8]) -> Result<Option<RgbaImage>, String> {
-        let bits = entry.bits.ok_or("DLL の種類が判りません")?;
+        let bits = entry.bits.ok_or(t("DLL の種類が判りません", "The kind of DLL is unknown"))?;
         let path = entry.path.to_string_lossy().into_owned();
         let name = name.to_owned();
         let r = self.helper(bits).call(
@@ -306,7 +319,7 @@ impl Host {
             None => Ok(None),
             Some((w, h, px)) => RgbaImage::from_raw(w, h, px)
                 .map(Some)
-                .ok_or_else(|| "プラグインの返した画像の大きさが合いません".into()),
+                .ok_or_else(|| t("プラグインの返した画像の大きさが合いません", "The plug-in returned an image of the wrong size").into()),
         }
     }
 }
@@ -391,7 +404,7 @@ impl Decoder for SusieDecoder {
         match self.host.decode(&self.entry, name, src.data) {
             Ok(Some(img)) => {
                 let mut d = Decoded::new(img);
-                d.warnings.push(format!("{} で読み込みました", self.entry.file_name));
+                d.warnings.push(tf!("{} で読み込みました", "Loaded with {}", self.entry.file_name));
                 Ok(d)
             }
             Ok(None) => Err(DecodeError::NotThisFormat),

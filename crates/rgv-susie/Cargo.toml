@@ -12,5 +12,6 @@ name = "rgv-susie"
 path = "src/bin/helper.rs"
 
 [dependencies]
+ui-text = { path = "../ui-text" }
 rgv-core = { path = "../rgv-core" }
 encoding_rs = "0.8.44"

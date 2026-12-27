@@ -15,7 +15,7 @@ async function loadCanvas(dataUrl, crop) {
     sw = Math.min(bmp.width - sx, Math.round(crop.rect.width * scale));
     sh = Math.min(bmp.height - sy, Math.round(crop.rect.height * scale));
   }
-  if (sw < 8 || sh < 8) throw new Error('画像が小さすぎます');
+  if (sw < 8 || sh < 8) throw new Error(uiText('画像が小さすぎます', 'The image is too small'));
   const c = document.createElement('canvas');
   c.width = sw;
   c.height = sh;
@@ -107,7 +107,7 @@ async function getTessWorker(lang) {
     gzip: true,
     cacheMethod: 'none',
   });
-  if (gen !== tessGen) { worker.terminate(); throw new Error('中止しました'); }
+  if (gen !== tessGen) { worker.terminate(); throw new Error(uiText('中止しました', 'Stopped')); }
   tessWorker = worker;
   await tessWorker.setParameters({
     tessedit_pageseg_mode: '3', // 自動レイアウト解析

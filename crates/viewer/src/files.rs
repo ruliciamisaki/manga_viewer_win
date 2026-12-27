@@ -11,6 +11,7 @@ use mtl_core::order::{compare, Entry, SortOrder};
 use crate::book::{ext_of, file_name, Book, Container, Page, PageSource, Place, ARCHIVE_EXTS};
 use crate::settings::FileView;
 use crate::thumbs::{Key, Request, Thumb, Thumbs};
+use ui_text::{t, tf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -174,9 +175,9 @@ impl FileList {
             ui.colored_label(Color32::from_rgb(230, 90, 90), e);
         }
         if self.place.is_none() {
-            ui.weak("画像やフォルダを開くと、ここに一覧が出ます。");
+            ui.weak(t("画像やフォルダを開くと、ここに一覧が出ます。", "Open an image or a folder to see the list here."));
         } else if self.items.is_empty() && self.error.is_none() {
-            ui.weak(if self.loading.is_some() { "読み込み中…" } else { "表示できるものはありません。" });
+            ui.weak(if self.loading.is_some() { t("読み込み中…", "Loading...") } else { t("表示できるものはありません。", "Nothing to show here.") });
         }
         self.body(ui, cx)
     }
@@ -184,8 +185,8 @@ impl FileList {
     fn header(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
         let (name, full) = match &self.place {
             Some(Place::Folder(p) | Place::Archive(p)) => (file_name(p), p.display().to_string()),
-            Some(Place::Loose) => ("選んで開いた画像".into(), String::new()),
-            None => ("ファイル一覧".into(), String::new()),
+            Some(Place::Loose) => (t("選んで開いた画像", "Selected images").into(), String::new()),
+            None => (t("ファイル一覧", "File list").into(), String::new()),
         };
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -193,7 +194,7 @@ impl FileList {
                 let images = self.items.iter().filter(|i| i.kind == Kind::Image).count();
                 if images > 0 {
                     let n = self.items.iter().filter(|i| i.kind == Kind::Image && self.selected.contains(&i.page.source)).count();
-                    ui.weak(if n > 1 { format!("{n}/{images}") } else { images.to_string() }).on_hover_text("画像の数（複数選んでいるときは 選択/全体）");
+                    ui.weak(if n > 1 { format!("{n}/{images}") } else { images.to_string() }).on_hover_text(t("画像の数（複数選んでいるときは 選択/全体）", "Number of images (selected/total when several are selected)"));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let r = ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
@@ -205,7 +206,7 @@ impl FileList {
         });
         ui.horizontal(|ui| {
             let up = self.parent();
-            if ui.add_enabled(up.is_some(), egui::Button::new("..").min_size(vec2(28.0, 0.0))).on_hover_text("上のフォルダへ").clicked() {
+            if ui.add_enabled(up.is_some(), egui::Button::new("..").min_size(vec2(28.0, 0.0))).on_hover_text(t("上のフォルダへ", "Up one folder")).clicked() {
                 if let Some((dir, from)) = up {
                     self.go(dir, cx.extensions, cx.sort);
                     if let Some(from) = from.map(PageSource::File) {
@@ -350,7 +351,7 @@ fn sort(items: &mut [Item], order: SortOrder) {
 }
 
 fn read_dir(dir: &Path, exts: &HashSet<String>) -> Listing {
-    let list = std::fs::read_dir(dir).map_err(|e| format!("{} を開けません: {e}", dir.display()))?;
+    let list = std::fs::read_dir(dir).map_err(|e| tf!("{} を開けません: {e}", "Could not open {}: {e}", dir.display()))?;
     Ok(list
         .flatten()
         .filter_map(|e| {
@@ -490,7 +491,7 @@ fn draw(ui: &egui::Ui, view: FileView, rect: Rect, item: &Item, thumb: Option<&T
             FileView::Names => pos2(rect.right() - 14.0, rect.center().y),
         };
         p.circle_filled(c, 9.0, Color32::from_rgb(40, 130, 80));
-        p.text(c, Align2::CENTER_CENTER, "訳", FontId::proportional(11.0), Color32::WHITE);
+        p.text(c, Align2::CENTER_CENTER, t("訳", "T"), FontId::proportional(11.0), Color32::WHITE);
     }
     if look.current {
         let bar = match view {
@@ -549,7 +550,7 @@ fn view_select(ui: &mut egui::Ui, view: &mut FileView) {
         }
     });
     icon(ui, r.response.rect, *view);
-    r.response.on_hover_text("表示方法");
+    r.response.on_hover_text(t("表示方法", "Layout"));
 }
 
 fn view_icon(p: &egui::Painter, r: Rect, v: FileView, color: Color32) {

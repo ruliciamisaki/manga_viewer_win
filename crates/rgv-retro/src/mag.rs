@@ -10,6 +10,7 @@
 use rgv_core::{DecodeError, Decoded, Decoder, PixelAspect, RgbaImage, Sniff, Source};
 
 use crate::common::{byte, check_size, le16, le32};
+use ui_text::t;
 
 const SIGNATURE: &[u8] = b"MAKI02  ";
 
@@ -69,12 +70,12 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
     let eof = d
         .iter()
         .position(|&b| b == 0x1A)
-        .ok_or_else(|| DecodeError::Corrupt("コメントの終わり($1A)がありません".into()))?;
+        .ok_or_else(|| DecodeError::Corrupt(t("コメントの終わり($1A)がありません", "the end of the comment ($1A) is missing").into()))?;
     let h = d[eof..]
         .iter()
         .position(|&b| b == 0)
         .map(|i| eof + i)
-        .ok_or_else(|| DecodeError::Corrupt("ヘッダが見つかりません".into()))?;
+        .ok_or_else(|| DecodeError::Corrupt(t("ヘッダが見つかりません", "the header was not found").into()))?;
     let comment = d[SIGNATURE.len()..eof].to_vec();
 
     let mode = byte(d, h + 3)?;
@@ -87,7 +88,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
     let pixel = h + le32(d, h + 24)? as usize;
 
     if end_x < start_x || end_y < start_y {
-        return Err(DecodeError::Corrupt("表示範囲が不正です".into()));
+        return Err(DecodeError::Corrupt(t("表示範囲が不正です", "the display area is invalid").into()));
     }
 
     let colors: usize = if mode & 0x80 != 0 { 256 } else { 16 };
@@ -104,7 +105,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
     let pal_off = h + 32;
     let pal_bytes = d
         .get(pal_off..pal_off + colors * 3)
-        .ok_or_else(|| DecodeError::Corrupt("パレットが途中で切れています".into()))?;
+        .ok_or_else(|| DecodeError::Corrupt(t("パレットが途中で切れています", "the palette is cut off").into()))?;
     let palette: Vec<[u8; 3]> = pal_bytes.chunks_exact(3).map(|c| [c[1], c[0], c[2]]).collect();
 
     let px_per_line = (stored_w / dots_per_pixel) as usize;
@@ -166,7 +167,7 @@ fn decode(d: &[u8]) -> Result<Decoded, DecodeError> {
         }
     }
     if short {
-        warnings.push("データが足りないか、範囲外を参照しています".to_string());
+        warnings.push(t("データが足りないか、範囲外を参照しています", "The data is too short or points outside the image").to_string());
     }
 
     // 色番号へ（16 色は 1 バイトに 2 ドット、上位が左）

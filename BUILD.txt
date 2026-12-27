@@ -11,7 +11,7 @@
 ■ 配布フォルダ「漫画翻訳ビューア」の組み立て（すべて同じ場所に置く）
   MangaViewer.exe        上で作ったもの
   engine\                mtl_core\engine をそのまま写す
-  README.txt, licenses\  dist\ から写す
+  README.txt, README-en.txt, licenses\  dist\ から写す
   pdfium.dll             pypdfium2 5.16.0（win_amd64 の wheel）に入っている pypdfium2_raw\pdfium.dll
   WebView2Loader.dll     cargo が取得した webview2-com-sys 0.39.1 の x64\ にある
   rgv-susie32.exe / rgv-susie64.exe   crates\rgv-susie の補助プログラム（32bit / 64bit でそれぞれ作る）
@@ -19,6 +19,7 @@
 ■ 中身
   crates\rgv-*   画像形式・圧縮ファイル・Susie プラグインの読み込み
   crates\viewer  本体
+  crates\ui-text 画面の文言（日本語・英語）。文言を足すときは 2 つの言語を並べて書く
   mtl_core       翻訳の部品と、文字認識・描画のエンジン
 
 ■ 試験

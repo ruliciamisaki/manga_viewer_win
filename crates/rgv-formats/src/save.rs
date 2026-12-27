@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write};
 
 use image::{ImageEncoder, ImageFormat};
 use rgv_core::RgbaImage;
+use ui_text::{t, tf};
 
 /// 保存できる形式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,7 +49,7 @@ impl SaveFormat {
             Self::Jpeg => "JPEG",
             Self::Gif => "GIF",
             Self::Tiff => "TIFF",
-            Self::WebP => "WebP（可逆）",
+            Self::WebP => t("WebP（可逆）", "WebP (lossless)"),
             Self::Ico => "ICO",
             Self::Tga => "TGA",
             Self::Qoi => "QOI",
@@ -81,10 +82,10 @@ impl SaveFormat {
     pub fn check(self, stats: &ImageStats) -> Result<(), String> {
         match self {
             Self::Gif if stats.colors > 256 => {
-                Err(format!("GIF は 256 色までです（この画像は 257 色以上）"))
+                Err(tf!("GIF は 256 色までです（この画像は 257 色以上）", "GIF holds up to 256 colors (this image has more)"))
             }
             Self::Ico if stats.width > 256 || stats.height > 256 => {
-                Err("ICO は 256x256 までです".into())
+                Err(t("ICO は 256x256 までです", "ICO is limited to 256x256").into())
             }
             _ => Ok(()),
         }
@@ -195,8 +196,8 @@ fn save_gif(img: &RgbaImage, out: &mut dyn Write) -> Result<(), String> {
         });
         pixels.push(i);
     }
-    let w = u16::try_from(img.width()).map_err(|_| "GIF には大きすぎます")?;
-    let h = u16::try_from(img.height()).map_err(|_| "GIF には大きすぎます")?;
+    let w = u16::try_from(img.width()).map_err(|_| t("GIF には大きすぎます", "The image is too large for GIF"))?;
+    let h = u16::try_from(img.height()).map_err(|_| t("GIF には大きすぎます", "The image is too large for GIF"))?;
     // パレットは 2 のべき乗の大きさに
     while palette.len() / 3 < 2 || !(palette.len() / 3).is_power_of_two() {
         palette.extend_from_slice(&[0, 0, 0]);

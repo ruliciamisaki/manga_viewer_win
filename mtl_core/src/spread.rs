@@ -1,5 +1,6 @@
 //! 1 ページ / 見開き表示のページの組と、開き方向による左右・クリックの割り当て。
 use serde::{Deserialize, Serialize};
+use ui_text::t;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PageMode {
@@ -26,9 +27,9 @@ impl PageMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Single => "1ページ表示",
-            Self::Double => "2ページ表示(先頭ページから2ページ表示)",
-            Self::DoubleWithCover => "2ページ表示(先頭ページは単独表示)",
+            Self::Single => t("1ページ表示", "Single page"),
+            Self::Double => t("2ページ表示(先頭ページから2ページ表示)", "Two pages (from the first page)"),
+            Self::DoubleWithCover => t("2ページ表示(先頭ページは単独表示)", "Two pages (first page alone)"),
         }
     }
 }
@@ -38,8 +39,8 @@ impl Binding {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Left => "左開き",
-            Self::Right => "右開き",
+            Self::Left => t("左開き", "Left to right"),
+            Self::Right => t("右開き", "Right to left"),
         }
     }
 }

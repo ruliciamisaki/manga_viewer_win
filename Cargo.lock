@@ -2500,6 +2500,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "toml",
+ "ui-text",
  "unrar",
  "webview2-com",
  "windows",
@@ -2583,6 +2584,7 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "ui-text",
  "ureq",
 ]
 
@@ -3834,12 +3836,16 @@ dependencies = [
  "delharc",
  "encoding_rs",
  "rgv-core",
+ "ui-text",
  "zip",
 ]
 
 [[package]]
 name = "rgv-core"
 version = "0.1.0"
+dependencies = [
+ "ui-text",
+]
 
 [[package]]
 name = "rgv-formats"
@@ -3852,6 +3858,7 @@ dependencies = [
  "pcx",
  "rgv-core",
  "rgv-retro",
+ "ui-text",
 ]
 
 [[package]]
@@ -3859,6 +3866,7 @@ name = "rgv-retro"
 version = "0.1.0"
 dependencies = [
  "rgv-core",
+ "ui-text",
 ]
 
 [[package]]
@@ -3867,6 +3875,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "rgv-core",
+ "ui-text",
 ]
 
 [[package]]
@@ -4657,6 +4666,10 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "ui-text"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-general-category"

@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use mtl_core::job::Ticket;
 use mtl_core::protocol::{Command, Reply, ReplyBody};
+use ui_text::{t, Text};
 
-pub const CANCELLED: &str = "中止しました";
+pub const CANCELLED: Text = Text("中止しました", "Stopped");
 
 type Send = Box<dyn Fn(String) + std::marker::Send>;
 
@@ -31,7 +32,7 @@ impl Engine {
             let mut st = self.0.lock().unwrap();
             // abort() は中止の印を付けてからこのロックを取るので、ここを過ぎた命令は必ず abort の対象になる
             if ticket.is_cancelled() {
-                return Err(CANCELLED.into());
+                return Err(CANCELLED.get().into());
             }
             if st.out.is_none() {
                 st.failure = None;
@@ -44,9 +45,9 @@ impl Engine {
         }
         match rx.recv() {
             Ok(r) if r.ok => Ok(r),
-            Ok(r) => Err(r.error.unwrap_or_else(|| "翻訳エンジンで問題が起きました".into())),
-            Err(_) if ticket.is_cancelled() => Err(CANCELLED.into()),
-            Err(_) => Err(self.0.lock().unwrap().failure.clone().unwrap_or_else(|| CANCELLED.into())),
+            Ok(r) => Err(r.error.unwrap_or_else(|| t("翻訳エンジンで問題が起きました", "Something went wrong in the translation engine").into())),
+            Err(_) if ticket.is_cancelled() => Err(CANCELLED.get().into()),
+            Err(_) => Err(self.0.lock().unwrap().failure.clone().unwrap_or_else(|| CANCELLED.get().into())),
         }
     }
 
@@ -101,6 +102,7 @@ mod host {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use ui_text::{t, tf};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
         take_pwstr, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
@@ -125,7 +127,7 @@ mod host {
         let id = thread.clone();
         std::thread::spawn(move || {
             let why = match run(rx, on_message, &id) {
-                Ok(()) => "翻訳エンジン（WebView2）が止まりました。もう一度翻訳してください".to_string(),
+                Ok(()) => t("翻訳エンジン（WebView2）が止まりました。もう一度翻訳してください", "The translation engine (WebView2) stopped. Please translate again").to_string(),
                 Err(e) => e,
             };
             on_fail(why);
@@ -156,21 +158,21 @@ mod host {
     fn run(rx: Receiver<String>, on_message: impl Fn(String) + 'static, thread: &AtomicU32) -> Result<(), String> {
         let dir = super::engine_dir();
         if !dir.join("engine.html").is_file() {
-            return Err(format!("翻訳エンジンのファイルがありません: {}", dir.display()));
+            return Err(tf!("翻訳エンジンのファイルがありません: {}", "The translation engine's files are missing: {}", dir.display()));
         }
         // 閲覧データの置き場所。本体と同じ場所に書けなければ一時フォルダを使う
         let mut data = crate::exe_dir().join("webview-data");
         if std::fs::create_dir_all(&data).is_err() {
             data = std::env::temp_dir().join("MangaViewer-webview");
         }
-        let broken = |e: windows::core::Error| format!("翻訳エンジン（WebView2）の準備に失敗しました: {e}");
+        let broken = |e: windows::core::Error| tf!("翻訳エンジン（WebView2）の準備に失敗しました: {e}", "Could not prepare the translation engine (WebView2): {e}");
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(broken)?;
             let hwnd = hidden_window().map_err(broken)?;
             let env = environment(&HSTRING::from(data.as_path())).map_err(|e| {
-                format!("Microsoft Edge WebView2 ランタイムを使えないため、翻訳できません。Microsoft のサイトから「WebView2 ランタイム」を入れてください。（{e}）")
+                tf!("Microsoft Edge WebView2 ランタイムを使えないため、翻訳できません。Microsoft のサイトから「WebView2 ランタイム」を入れてください。（{e}）", "Translation needs the Microsoft Edge WebView2 Runtime, which is not available. Please install the \"WebView2 Runtime\" from Microsoft's website. ({e})")
             })?;
-            let controller = controller(&env, hwnd).map_err(|e| format!("翻訳エンジン（WebView2）を起動できません: {e}"))?;
+            let controller = controller(&env, hwnd).map_err(|e| tf!("翻訳エンジン（WebView2）を起動できません: {e}", "Could not start the translation engine (WebView2): {e}"))?;
             let ready = Rc::new(Cell::new(false));
             let failed = Rc::new(Cell::new(false));
             let view = prepare(&controller, &dir, on_message, ready.clone(), failed.clone()).map_err(broken)?;

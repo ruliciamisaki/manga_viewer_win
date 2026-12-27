@@ -1,20 +1,22 @@
 //! Susie プラグインが返す DIB（BITMAPINFO + ビット列）を RGBA に直す。
 
+use ui_text::{t, tf};
+
 /// (幅, 高さ, RGBA)
 pub fn dib_to_rgba(info: &[u8], bits: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let rd32 = |o: usize| -> Result<u32, String> {
         info.get(o..o + 4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or_else(|| "BITMAPINFO が短すぎます".to_string())
+            .ok_or_else(|| t("BITMAPINFO が短すぎます", "BITMAPINFO is too short").to_string())
     };
     let rd16 = |o: usize| -> Result<u16, String> {
         info.get(o..o + 2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .ok_or_else(|| "BITMAPINFO が短すぎます".to_string())
+            .ok_or_else(|| t("BITMAPINFO が短すぎます", "BITMAPINFO is too short").to_string())
     };
     let header_size = rd32(0)? as usize;
     if header_size < 40 {
-        return Err(format!("対応していない BITMAPINFO（大きさ {header_size}）"));
+        return Err(tf!("対応していない BITMAPINFO（大きさ {header_size}）", "Unsupported BITMAPINFO (size {header_size})"));
     }
     let width = rd32(4)? as i32;
     let height = rd32(8)? as i32;
@@ -22,7 +24,7 @@ pub fn dib_to_rgba(info: &[u8], bits: &[u8]) -> Result<(u32, u32, Vec<u8>), Stri
     let compression = rd32(16)?;
     let clr_used = rd32(32)? as usize;
     if width <= 0 || height == 0 {
-        return Err(format!("画像サイズが不正です ({width}x{height})"));
+        return Err(tf!("画像サイズが不正です ({width}x{height})", "Invalid image size ({width}x{height})"));
     }
     let (w, h) = (width as u32, height.unsigned_abs());
     let bottom_up = height > 0;
@@ -51,12 +53,12 @@ pub fn dib_to_rgba(info: &[u8], bits: &[u8]) -> Result<(u32, u32, Vec<u8>), Stri
         None
     };
     if compression != 0 && compression != 3 {
-        return Err(format!("圧縮された DIB（{compression}）には対応していません"));
+        return Err(tf!("圧縮された DIB（{compression}）には対応していません", "Compressed DIBs ({compression}) are not supported"));
     }
 
     let stride = (w as usize * bpp as usize).div_ceil(32) * 4;
     if bits.len() < stride * h as usize {
-        return Err("ビット列が足りません".into());
+        return Err(t("ビット列が足りません", "The bitmap data is too short").into());
     }
     let mut out = vec![0u8; w as usize * h as usize * 4];
     let mut all_alpha_zero = true;
@@ -89,7 +91,7 @@ pub fn dib_to_rgba(info: &[u8], bits: &[u8]) -> Result<(u32, u32, Vec<u8>), Stri
                     all_alpha_zero &= a == 0;
                     [r, g, b, a]
                 }
-                other => return Err(format!("{other} ビット色の DIB には対応していません")),
+                other => return Err(tf!("{other} ビット色の DIB には対応していません", "{other}-bit DIBs are not supported")),
             };
             let o = (y * w as usize + x) * 4;
             out[o..o + 4].copy_from_slice(&px);

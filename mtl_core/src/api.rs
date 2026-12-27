@@ -2,41 +2,42 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::time::Duration;
+use ui_text::{t, tf, Text};
 
 /// 翻訳元言語: (DeepL のコード, 表示名, Tesseract の言語データ, Vision の言語ヒント)
-pub const SOURCE_LANGS: [(&str, &str, &str, Option<&str>); 11] = [
-    ("AUTO", "自動判別", "eng+jpn", None),
-    ("JA", "日本語", "jpn", Some("ja")),
-    ("EN", "英語", "eng", Some("en")),
-    ("ZH", "中国語", "chi_sim+chi_tra", Some("zh")),
-    ("KO", "韓国語", "kor", Some("ko")),
-    ("FR", "フランス語", "fra", Some("fr")),
-    ("DE", "ドイツ語", "deu", Some("de")),
-    ("ES", "スペイン語", "spa", Some("es")),
-    ("IT", "イタリア語", "ita", Some("it")),
-    ("PT", "ポルトガル語", "por", Some("pt")),
-    ("RU", "ロシア語", "rus", Some("ru")),
+pub const SOURCE_LANGS: [(&str, Text, &str, Option<&str>); 11] = [
+    ("AUTO", Text("自動判別", "Detect automatically"), "eng+jpn", None),
+    ("JA", Text("日本語", "Japanese"), "jpn", Some("ja")),
+    ("EN", Text("英語", "English"), "eng", Some("en")),
+    ("ZH", Text("中国語", "Chinese"), "chi_sim+chi_tra", Some("zh")),
+    ("KO", Text("韓国語", "Korean"), "kor", Some("ko")),
+    ("FR", Text("フランス語", "French"), "fra", Some("fr")),
+    ("DE", Text("ドイツ語", "German"), "deu", Some("de")),
+    ("ES", Text("スペイン語", "Spanish"), "spa", Some("es")),
+    ("IT", Text("イタリア語", "Italian"), "ita", Some("it")),
+    ("PT", Text("ポルトガル語", "Portuguese"), "por", Some("pt")),
+    ("RU", Text("ロシア語", "Russian"), "rus", Some("ru")),
 ];
 
-pub const TARGET_LANGS: [(&str, &str); 12] = [
-    ("JA", "日本語"),
-    ("EN-US", "英語(米)"),
-    ("EN-GB", "英語(英)"),
-    ("ZH-HANS", "中国語(簡体)"),
-    ("ZH-HANT", "中国語(繁体)"),
-    ("KO", "韓国語"),
-    ("FR", "フランス語"),
-    ("DE", "ドイツ語"),
-    ("ES", "スペイン語"),
-    ("IT", "イタリア語"),
-    ("PT-BR", "ポルトガル語(ブラジル)"),
-    ("RU", "ロシア語"),
+pub const TARGET_LANGS: [(&str, Text); 12] = [
+    ("JA", Text("日本語", "Japanese")),
+    ("EN-US", Text("英語(米)", "English (US)")),
+    ("EN-GB", Text("英語(英)", "English (UK)")),
+    ("ZH-HANS", Text("中国語(簡体)", "Chinese (Simplified)")),
+    ("ZH-HANT", Text("中国語(繁体)", "Chinese (Traditional)")),
+    ("KO", Text("韓国語", "Korean")),
+    ("FR", Text("フランス語", "French")),
+    ("DE", Text("ドイツ語", "German")),
+    ("ES", Text("スペイン語", "Spanish")),
+    ("IT", Text("イタリア語", "Italian")),
+    ("PT-BR", Text("ポルトガル語(ブラジル)", "Portuguese (Brazil)")),
+    ("RU", Text("ロシア語", "Russian")),
 ];
 
-/// 言語の名前。知らないコードはそのまま返す
+/// AI への依頼に書く言語の名前。画面の言語で訳が変わらないよう、いつも同じ名前にする。知らないコードはそのまま返す
 pub(crate) fn lang_name(code: &str) -> &str {
     let source = SOURCE_LANGS.iter().map(|l| (l.0, l.1));
-    source.chain(TARGET_LANGS).find(|l| l.0 == code).map_or(code, |l| l.1)
+    source.chain(TARGET_LANGS).find(|l| l.0 == code).map_or(code, |l| l.1.0)
 }
 
 pub fn tess_lang(source: &str, vertical_ja: bool) -> &'static str {
@@ -86,21 +87,21 @@ pub fn deepl_translate(endpoint: &str, key: &str, texts: &[String], source: &str
             .header("Authorization", &format!("DeepL-Auth-Key {}", key.trim()))
             .content_type("application/json")
             .send(body.to_string())
-            .map_err(|e| format!("DeepL に接続できません: {e}"))?;
+            .map_err(|e| tf!("DeepL に接続できません: {e}", "Could not connect to DeepL: {e}"))?;
         let status = res.status().as_u16();
-        let text = res.body_mut().read_to_string().map_err(|e| format!("DeepL の応答を読めません: {e}"))?;
+        let text = res.body_mut().read_to_string().map_err(|e| tf!("DeepL の応答を読めません: {e}", "Could not read the reply from DeepL: {e}"))?;
         if status != 200 {
             return Err(match status {
-                403 => "DeepL: APIキーが無効です".into(),
-                456 => "DeepL: 今月の文字数上限に達しました".into(),
-                429 => "DeepL: リクエストが多すぎます。少し待ってください".into(),
+                403 => t("DeepL: APIキーが無効です", "DeepL: the API key is not valid").into(),
+                456 => t("DeepL: 今月の文字数上限に達しました", "DeepL: this month's character limit has been reached").into(),
+                429 => t("DeepL: リクエストが多すぎます。少し待ってください", "DeepL: too many requests. Please wait a moment").into(),
                 _ => format!("DeepL: HTTP {status} {}", text.chars().take(120).collect::<String>()),
             });
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("DeepL の応答が不正です: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| tf!("DeepL の応答が不正です: {e}", "DeepL sent an invalid reply: {e}"))?;
         let got: Vec<String> = v["translations"].as_array().into_iter().flatten().filter_map(|t| t["text"].as_str().map(String::from)).collect();
         if got.len() != chunk.len() {
-            return Err("DeepL の応答の件数が合いません".into());
+            return Err(t("DeepL の応答の件数が合いません", "DeepL returned the wrong number of translations").into());
         }
         out.extend(got);
     }
@@ -114,20 +115,20 @@ pub fn deepl_usage(key: &str) -> Result<(u64, u64), String> {
         .get(&url)
         .header("Authorization", &format!("DeepL-Auth-Key {}", key.trim()))
         .call()
-        .map_err(|e| format!("DeepL に接続できません: {e}"))?;
+        .map_err(|e| tf!("DeepL に接続できません: {e}", "Could not connect to DeepL: {e}"))?;
     match res.status().as_u16() {
         200 => {}
-        403 => return Err("APIキーが無効です".into()),
+        403 => return Err(t("APIキーが無効です", "The API key is not valid").into()),
         n => return Err(format!("HTTP {n}")),
     }
-    let v: Value = res.body_mut().read_json().map_err(|e| format!("DeepL の応答が不正です: {e}"))?;
+    let v: Value = res.body_mut().read_json().map_err(|e| tf!("DeepL の応答が不正です: {e}", "DeepL sent an invalid reply: {e}"))?;
     Ok((v["character_count"].as_u64().unwrap_or(0), v["character_limit"].as_u64().unwrap_or(0)))
 }
 
 /// API キーで使えるのは Basic (v2) だけ。Advanced (v3) はサービスアカウントが要る。
 pub const GOOGLE_ENDPOINT: &str = "https://translation.googleapis.com/language/translate/v2";
 
-const GOOGLE: &str = "Google 翻訳";
+const GOOGLE: Text = Text("Google 翻訳", "Google Translate");
 
 /// 1 回の要求に入れられるのは 128 件まで。文字数は 5000 字までが推奨されている
 const GOOGLE_BATCH: usize = 128;
@@ -184,23 +185,23 @@ impl From<String> for ApiError {
 pub(crate) fn receive(service: &str, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String, Value), ApiError> {
     let lost = |what: &str, e: ureq::Error| match e {
         ureq::Error::Timeout(_) => {
-            ApiError { message: format!("{service}: 時間内に応答がありませんでした。混み合っているようです"), unavailable: true }
+            ApiError { message: tf!("{service}: 時間内に応答がありませんでした。混み合っているようです", "{service}: no reply in time. The service seems to be busy"), unavailable: true }
         }
-        e => format!("{service} {what}: {e}").into(),
+        e => tf!("{service} {what}: {e}", "{service}: {what}: {e}").into(),
     };
-    let mut res = res.map_err(|e| lost("に接続できません", e))?;
+    let mut res = res.map_err(|e| lost(t("に接続できません", "could not connect"), e))?;
     let status = res.status().as_u16();
-    let text = res.body_mut().read_to_string().map_err(|e| lost("の応答を読めません", e))?;
+    let text = res.body_mut().read_to_string().map_err(|e| lost(t("の応答を読めません", "could not read the reply"), e))?;
     let v = serde_json::from_str(&text).unwrap_or_default();
     Ok((status, text, v))
 }
 
 /// 相手の混雑
 pub(crate) fn busy(service: &str, status: u16) -> ApiError {
-    ApiError { message: format!("{service}: 混み合っています。少し待ってからお試しください（HTTP {status}）"), unavailable: true }
+    ApiError { message: tf!("{service}: 混み合っています。少し待ってからお試しください（HTTP {status}）", "{service}: the service is busy. Please try again in a moment (HTTP {status})"), unavailable: true }
 }
 
-/// Google の応答を読み、エラーなら理由を日本語で返す。
+/// Google の応答を読み、エラーなら理由を画面の言語で返す。
 pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, ApiError> {
     let (status, text, v) = receive(service, res)?;
     if status == 200 {
@@ -209,19 +210,19 @@ pub(crate) fn google_json(service: &str, res: Result<ureq::http::Response<ureq::
     let message = v["error"]["message"].as_str().unwrap_or(&text).to_string();
     let has = |s: &str| text.contains(s);
     let why = if has("API_KEY_INVALID") || message.contains("API key not valid") {
-        "APIキーが無効です"
+        t("APIキーが無効です", "The API key is not valid")
     } else if has("SERVICE_DISABLED") || has("accessNotConfigured") {
-        "このキーのプロジェクトで API が有効になっていません"
+        t("このキーのプロジェクトで API が有効になっていません", "The API is not enabled in this key's project")
     } else if has("API_KEY_SERVICE_BLOCKED") {
-        "このキーは、この API に使えない設定です（キーの「API の制限」を見直してください）"
+        t("このキーは、この API に使えない設定です（キーの「API の制限」を見直してください）", "This key is not allowed to use this API (check the key's \"API restrictions\")")
     } else if status == 429 && has("PerDay") {
-        "1日の回数の上限に達しました。日本時間の午後4〜5時ごろに戻ります。別のモデルなら使えることがあります"
+        t("1日の回数の上限に達しました。日本時間の午後4〜5時ごろに戻ります。別のモデルなら使えることがあります", "The daily limit has been reached. It resets around midnight Pacific Time. Another model may still work")
     } else if let Some(s) = (status == 429).then(|| retry_seconds(&v)).flatten() {
-        return Err(format!("{service}: 短い間に使いすぎました。あと {s} 秒ほど待ってください").into());
+        return Err(tf!("{service}: 短い間に使いすぎました。あと {s} 秒ほど待ってください", "{service}: too many requests in a short time. Please wait about {s} seconds").into());
     } else if matches!(status, 500 | 503 | 504) {
         return Err(busy(service, status));
     } else if status == 429 || message.contains("Limit Exceeded") {
-        "利用の上限に達しました。少し待つか、割り当てを確かめてください"
+        t("利用の上限に達しました。少し待つか、割り当てを確かめてください", "The usage limit has been reached. Wait a moment, or check your quota")
     } else {
         return Err(format!("{service}: HTTP {status} {}", message.chars().take(120).collect::<String>()).into());
     };
@@ -243,13 +244,13 @@ pub fn google_translate(endpoint: &str, key: &str, texts: &[String], source: &st
             body["source"] = json!(google_lang(source));
         }
         let v = google_json(
-            GOOGLE,
+            GOOGLE.get(),
             agent.post(endpoint).header("X-Goog-Api-Key", key.trim()).content_type("application/json").send(body.to_string()),
         )?;
         let got: Vec<String> =
             v["data"]["translations"].as_array().into_iter().flatten().filter_map(|t| t["translatedText"].as_str().map(String::from)).collect();
         if got.len() != chunk.len() {
-            return Err("Google 翻訳の応答の件数が合いません".into());
+            return Err(t("Google 翻訳の応答の件数が合いません", "Google Translate returned the wrong number of translations").into());
         }
         out.extend(got);
     }
@@ -258,7 +259,7 @@ pub fn google_translate(endpoint: &str, key: &str, texts: &[String], source: &st
 
 /// キーを確かめる。言語の一覧を取るだけなので、文は送らない。
 pub fn google_check(endpoint: &str, key: &str) -> Result<(), String> {
-    google_json(GOOGLE, agent(TIMEOUT).get(format!("{endpoint}/languages")).header("X-Goog-Api-Key", key.trim()).call())?;
+    google_json(GOOGLE.get(), agent(TIMEOUT).get(format!("{endpoint}/languages")).header("X-Goog-Api-Key", key.trim()).call())?;
     Ok(())
 }
 
@@ -278,12 +279,12 @@ pub fn vision_annotate(endpoint: &str, key: &str, image: &[u8], hint: Option<&st
         .header("X-Goog-Api-Key", key.trim())
         .content_type("application/json")
         .send(json!({ "requests": [req] }).to_string())
-        .map_err(|e| format!("Google Cloud Vision に接続できません: {e}"))?;
+        .map_err(|e| tf!("Google Cloud Vision に接続できません: {e}", "Could not connect to Google Cloud Vision: {e}"))?;
     res.body_mut()
         .with_config()
         .limit(64 * 1024 * 1024)
         .read_json()
-        .map_err(|e| format!("Google Cloud Vision の応答が不正です: {e}"))
+        .map_err(|e| tf!("Google Cloud Vision の応答が不正です: {e}", "Google Cloud Vision sent an invalid reply: {e}"))
 }
 
 #[cfg(test)]

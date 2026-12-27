@@ -15,6 +15,8 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         vision_response: Option<Value>,
         cjk: bool,
+        /// エラーの文を英語にするか
+        english: bool,
     },
     Render { id: u64, translations: Vec<String>, style: Style },
     Drop { id: u64 },
@@ -57,8 +59,8 @@ mod tests {
 
     #[test]
     fn json_matches_engine_js() {
-        let c = Command::Ocr { id: 1, image: "u".into(), tess_lang: Some("eng".into()), vision_response: None, cjk: false };
-        assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!({"cmd":"ocr","id":1,"image":"u","tessLang":"eng","cjk":false}));
+        let c = Command::Ocr { id: 1, image: "u".into(), tess_lang: Some("eng".into()), vision_response: None, cjk: false, english: true };
+        assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!({"cmd":"ocr","id":1,"image":"u","tessLang":"eng","cjk":false,"english":true}));
         assert_eq!(serde_json::to_value(Command::Abort).unwrap(), serde_json::json!({"cmd":"abort"}));
         assert!(matches!(serde_json::from_str(r#"{"event":"ready"}"#).unwrap(), Reply::Event { .. }));
         assert!(matches!(serde_json::from_str(r#"{"id":3,"ok":true,"texts":["a"],"width":1}"#).unwrap(), Reply::Result(b) if b.id == 3));

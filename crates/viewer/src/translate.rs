@@ -18,6 +18,7 @@ use rgv_core::RgbaImage;
 use crate::book::PageSource;
 use crate::engine::{Engine, CANCELLED};
 use crate::settings::{OcrEngine, Settings, TranslateApi};
+use ui_text::{t, tf};
 
 /// 認識に回す画像の長い方の辺の上限。これより大きいと、時間ばかりかかって精度は上がらない。
 const MAX_SIDE: u32 = 4096;
@@ -105,9 +106,9 @@ impl Translator {
 
     /// 選んだモデルの代わりを使っているときの断り書き
     pub fn note(&self, s: &Settings) -> Option<String> {
-        let name = |id: &str| gemini::MODELS.iter().find(|m| m.0 == id).map_or(id, |m| m.1).split('（').next().unwrap_or_default().to_string();
+        let name = |id: &str| gemini::MODELS.iter().find(|m| m.0 == id).map_or(id, |m| m.1.get()).split(['（', '(']).next().unwrap_or_default().trim().to_string();
         let on = s.translate_api == TranslateApi::Gemini && self.shared.speaker.lock().unwrap().is_resting(&s.gemini_model);
-        on.then(|| format!("{} が応答しないため、{} で翻訳しています", name(&s.gemini_model), name(GEMINI_FALLBACK)))
+        on.then(|| tf!("{} が応答しないため、{} で翻訳しています", "{} is not responding, so {} is translating instead", name(&s.gemini_model), name(GEMINI_FALLBACK)))
     }
 
     pub fn is_running(&self) -> bool {
@@ -163,7 +164,7 @@ fn next_id() -> u64 {
 }
 
 fn translate(engine: &Engine, shared: &Shared, ticket: &Ticket, input: &Input, s: &Settings) -> Result<Option<Vec<u8>>, String> {
-    let check = || if ticket.is_cancelled() { Err(CANCELLED.to_string()) } else { Ok(()) };
+    let check = || if ticket.is_cancelled() { Err(CANCELLED.get().to_string()) } else { Ok(()) };
     let (w, h, rgb) = flatten(&input.image, MAX_SIDE);
     let mut png = Vec::new();
     png::PngEncoder::new_with_quality(&mut png, png::CompressionType::Fast, png::FilterType::Up)
@@ -188,6 +189,7 @@ fn translate(engine: &Engine, shared: &Shared, ticket: &Ticket, input: &Input, s
         tess_lang: vision_response.is_none().then(|| api::tess_lang(&s.source_lang, s.vertical_ja).to_string()),
         vision_response,
         cjk: api::is_cjk(&s.source_lang),
+        english: ui_text::english(),
     };
     let found = engine.call(ticket, id, &ocr)?;
     let texts = found.texts.unwrap_or_default();
@@ -246,7 +248,7 @@ fn by_speaker(
     let mut ask = |model: &str| {
         // ページを移っていたら、回数を使わずにやめる
         if ticket.is_cancelled() {
-            return Err(CANCELLED.to_string().into());
+            return Err(CANCELLED.get().to_string().into());
         }
         let (endpoint, key) = (&*endpoint, s.translate_key());
         let m: Box<dyn Model> = match s.translate_api {
@@ -303,7 +305,7 @@ fn draw(engine: &Engine, ticket: &Ticket, id: u64, translations: Vec<String>, di
         display_width,
     };
     let png = engine.call(ticket, id, &Command::Render { id, translations, style })?.png.unwrap_or_default();
-    let (_, b64) = png.split_once(',').ok_or("訳文の画像を作れませんでした")?;
+    let (_, b64) = png.split_once(',').ok_or(t("訳文の画像を作れませんでした", "Could not draw the translation"))?;
     BASE64.decode(b64).map_err(|e| e.to_string())
 }
 
