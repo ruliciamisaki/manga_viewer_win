@@ -5,6 +5,7 @@ mod book;
 mod engine;
 mod files;
 mod fonts;
+mod icon;
 mod layer;
 mod loader;
 mod pdf;
@@ -27,11 +28,16 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME.get())
             .with_inner_size([1100.0, 860.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            // 空にしないと egui の印が付く。本当のアイコンは icon::apply で付ける
+            .with_icon(egui::IconData::default()),
         ..Default::default()
     };
     let start: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    eframe::run_native(APP_NAME.get(), options, Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, settings, start)))))
+    eframe::run_native(APP_NAME.get(), options, Box::new(move |cc| {
+        icon::apply(cc);
+        Ok(Box::new(app::ViewerApp::new(cc, settings, start)))
+    }))
 }
 
 /// 実行ファイルのあるフォルダ。設定も同梱ファイルもここに置く。

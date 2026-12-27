@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 20〜40px で使う絵。細かい線はつぶれるので、コマを減らし、字は「文」だけにする -->
+  <rect x="2" y="1" width="21" height="30" rx="2" fill="#fff" stroke="#1b2440" stroke-width="2"/>
+  <path d="M5 4H12V10H5ZM14 4H20V10H14ZM5 25H20V28H5Z" fill="#8fa6d6"/>
+  <path d="M19 8C26 8 31 12 31 17.500S26 27 19 27C17.500 27 16.500 26.900 15.500 26.500C14 28 12 29 9 29C10.500 27.500 11 26 11 24.500C8.500 22.800 7 20.500 7 17.500C7 12 12 8 19 8Z" fill="#2a6df4" stroke="#fff" stroke-width="2.500" stroke-linejoin="round" paint-order="stroke"/>
+  <path d="M19 11V13.500M13 14H25M22.500 14C21.500 18.500 18.500 21.500 13.500 23.500M15.500 14C16.500 18.500 19.500 21.500 24.500 23.500" fill="none" stroke="#fff" stroke-width="2.200" stroke-linecap="round"/>
+</svg>
