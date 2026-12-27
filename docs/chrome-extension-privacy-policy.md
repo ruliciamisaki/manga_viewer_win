@@ -1,5 +1,7 @@
 # Manga Overlay Translator (BETA) プライバシーポリシー
 
+[English](chrome-extension-privacy-policy.en.md)
+
 最終更新日: 2026年12月27日
 
 Manga Overlay Translator(以下「本拡張機能」)は、ウェブページや PDF の画像に含まれる文字を読み取り、翻訳して元の位置に重ねて表示する Chrome 拡張機能です。
