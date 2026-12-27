@@ -44,6 +44,49 @@ const res = await pg.evaluate(async () => {
   const box = (x, y, w, h) => ({ vertices: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }] });
   const sym = (t, x, br) => ({ text: t, boundingBox: box(x, 135, 30, 34), property: br ? { detectedBreak: { type: br } } : undefined });
   const vis = await H({ id: 4, cmd: 'ocr', image, cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(150, 135, 90, 34), paragraphs: [{ words: [{ symbols: [sym('H', 150), sym('E', 180), sym('Y', 210, 'LINE_BREAK')] }] }] }] }] } }] } });
+  // Vision が行を読み落としたとき: 読み落とした吹き出しだけを送り直し、それでも読めなければ原文を残す
+  const row = (t, y) => ({ text: t, boundingBox: box(130, y, 240, 34), property: { detectedBreak: { type: 'LINE_BREAK' } } });
+  const reply = (rows, r) => ({ responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(...r), paragraphs: [{ words: [{ symbols: rows }] }] }] }] } }] });
+  const lost = [];
+  for (const found of [true, false]) {
+    const id = found ? 7 : 8;
+    const one = await H({ id, cmd: 'ocr', image, cjk: false, visionResponse: reply([row('WHERE DO YOU', 135)], [130, 135, 240, 34]) });
+    let answer = null;
+    if (found) { // 送り直した画像の中で、文字のある所に読めた行を置く
+      const im = await loadImg(one.again), k = document.createElement('canvas');
+      k.width = im.width; k.height = im.height;
+      k.getContext('2d').drawImage(im, 0, 0);
+      const h = im.height, at = (t, y) => ({ text: t, boundingBox: box(im.width * 0.2, y, im.width * 0.4, 40), property: { detectedBreak: { type: 'LINE_BREAK' } } });
+      answer = reply([at('WHERE DO YOU', h * 0.4), at('THINK YOU ARE', h * 0.55)], [im.width * 0.2, h * 0.4, im.width * 0.4, h * 0.2]);
+    }
+    const re = await H({ id, cmd: 'more', visionResponse: answer });
+    const png = (await H({ id, cmd: 'render', translations: re.texts.map(() => 'あ'), style: { targetLang: 'JA', fontFamily: 'sans-serif', fillOpacity: 1 } })).png;
+    const k = document.createElement('canvas'); k.width = 900; k.height = 600;
+    const q = k.getContext('2d'); q.drawImage(await loadImg(png), 0, 0);
+    const d = q.getImageData(130, 183, 60, 34).data; // 2 行目の左端
+    let touched = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) touched++;
+    lost.push({ again: !!one.again, texts: re.texts, touched });
+  }
+  // すき間でつながった上下の吹き出しは、別々に扱う(下の訳文を上の吹き出しに描かない)
+  c.width = 700; c.height = 400;
+  g.fillStyle = '#e4a0b0'; g.fillRect(0, 0, 700, 400);
+  g.fillStyle = '#f2ecec'; g.fillRect(150, 90, 400, 80); g.fillRect(200, 195, 300, 50); g.fillRect(320, 165, 30, 35);
+  g.fillStyle = '#111'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const texts = [['WE ARE ALL FEELING', 115], ['KINDS OF THINGS', 145], ['WHAT DO YOU MEAN', 220]];
+  for (const [t, y] of texts) g.fillText(t, 350, y);
+  const wide = texts.map(([t, y]) => { const w = g.measureText(t).width; return { boundingBox: box(350 - w / 2, y - 12, w, 24), text: t, property: { detectedBreak: { type: 'LINE_BREAK' } } }; });
+  const block = (rows, y, h) => ({ boundingBox: box(200, y, 300, h), paragraphs: [{ words: [{ symbols: rows }] }] });
+  const two = await H({ id: 9, cmd: 'ocr', image: c.toDataURL(), cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [block(wide.slice(0, 2), 103, 54), block(wide.slice(2), 208, 24)] }] } }] } });
+  const marks = [];
+  for (const i of [0, 1]) { // 片方だけ訳文を描き、描かれた範囲の上下の端を調べる
+    const png = (await H({ id: 9, cmd: 'render', translations: [0, 1].map((n) => (n === i ? 'あ' : '')), style: { targetLang: 'JA', fontFamily: 'sans-serif', fillOpacity: 1 } })).png;
+    const k = document.createElement('canvas'); k.width = 700; k.height = 400;
+    const q = k.getContext('2d'); q.drawImage(await loadImg(png), 0, 0);
+    const d = q.getImageData(0, 0, 700, 400).data, ys = [];
+    for (let n = 3; n < d.length; n += 4) if (d[n]) ys.push(Math.floor(n / 2800));
+    marks.push([Math.min(...ys), Math.max(...ys)]);
+  }
   const visErr = await H({ id: 5, cmd: 'ocr', image, visionResponse: { error: { message: 'bad key' } } });
   // 半透明の吹き出し(枠も文字も白)。行の端が欠けて認識されても、中の文字はすべて消え、訳文は中央に収まる
   c.width = 700; c.height = 400;
@@ -56,7 +99,7 @@ const res = await pg.evaluate(async () => {
   ['I should have', 'known it was', 'a prank...'].forEach((t, i) => g.fillText(t, 350, 160 + i * 38));
   const semi = c.toDataURL();
   const part = (t, x, y, w) => ({ text: t, boundingBox: box(x, y, w, 28), property: { detectedBreak: { type: 'LINE_BREAK' } } });
-  await H({ id: 6, cmd: 'ocr', image: semi, cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(290, 146, 110, 66), paragraphs: [{ words: [{ symbols: [part('I should ha', 290, 146, 110), part('own it w', 290, 184, 110)] }] }] }] }] } }] } });
+  await H({ id: 6, cmd: 'ocr', image: semi, cjk: false, visionResponse: { responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ boundingBox: box(290, 146, 110, 104), paragraphs: [{ words: [{ symbols: [part('I should ha', 290, 146, 110), part('own it w', 290, 184, 110), part('a pran', 295, 222, 80)] }] }] }] }] } }] } });
   const style = { targetLang: 'JA', fontFamily: 'sans-serif', fillOpacity: 1 };
   const over = async (t) => {
     const im = await loadImg((await H({ id: 6, cmd: 'render', translations: [t], style })).png);
@@ -79,7 +122,7 @@ const res = await pg.evaluate(async () => {
   // 語の途中で折り返さない
   g.font = '700 20px sans-serif';
   const wrapped = fitText(g, '二人ともどこにいるの？', 150, 100, false, 26, (px) => `700 ${px}px sans-serif`, 6).lines;
-  return { left, center: (l + rr) / 2, width: rr - l, semiPng, wrapped, image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr };
+  return { left, center: (l + rr) / 2, width: rr - l, semiPng, wrapped, image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr, lost, two: two.texts, marks };
 });
 await br.close(); srv.close();
 const save = (n, u) => fs.writeFileSync(path.join(out, n), Buffer.from(u.split(',')[1], 'base64'));
@@ -91,6 +134,14 @@ assert.equal(res.ocr.areas.length, 2);
 assert.equal(res.ab.ok, false); assert(res.abortMs < 200);
 assert.deepEqual(res.again, res.ocr.texts);
 assert.deepEqual(res.vis, ['HEY']); assert.match(res.visErr.error, /bad key/);
+console.log(res.lost, res.two, res.marks);
+assert.deepEqual(res.two, ['WE ARE ALL FEELING KINDS OF THINGS', 'WHAT DO YOU MEAN']);
+assert(res.marks[0][1] < 185 && res.marks[1][0] > 185, '訳文は自分の吹き出しの中に描く');
+assert(res.lost.every((l) => l.again));
+assert.deepEqual(res.lost[0].texts, ['WHERE DO YOU THINK YOU ARE']);
+assert(res.lost[0].touched > 0, '読み直せた行は消す');
+assert.deepEqual(res.lost[1].texts, ['WHERE DO YOU']);
+assert.equal(res.lost[1].touched, 0, '読めなかった行は残す');
 assert.equal(external.length, 0);
 console.log({ left: res.left, center: res.center, width: res.width, wrapped: res.wrapped });
 assert(res.left < 30, `消し残り ${res.left}`);

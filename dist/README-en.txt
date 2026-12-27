@@ -20,6 +20,7 @@ In View > Settings, choose the translation method and service, and enter an API 
   All of these send the page image, as well as the text, to the service you choose.
 Text recognition uses Tesseract.js by default (free, runs on this PC).
 If you switch to Google Cloud Vision, the page image is sent to Google.
+If a line was missed, only that part is sent once more (that page then counts as two uses).
 In either case, the recognized text is sent to the translation service you choose.
 API keys are saved as plain text in MangaViewer-settings.toml. Do not give the whole folder to someone else.
 Translation needs the Microsoft Edge WebView2 Runtime (included with Windows 11).

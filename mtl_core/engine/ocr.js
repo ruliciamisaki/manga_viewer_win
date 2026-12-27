@@ -1,6 +1,6 @@
 // OCR(Tesseract.js / Google Cloud Vision の応答の解釈)と、背景色・吹き出し・インペイントの処理。
 // Chrome 拡張版の src/offscreen.js を移植したもの。拡張 API には依存しない。
-/* global Tesseract, BubbleFinder, groupByBubble, shapeOf */
+/* global Tesseract, BubbleFinder, groupByBubble, shapeOf, splitFar, tessReader, visionReader */
 
 // ------------------------------------------------------------ 画像読み込み
 async function loadCanvas(dataUrl, crop) {
@@ -32,11 +32,15 @@ async function runOcr(msg) {
     : await ocrTesseract(canvas, msg.tessLang);
 
   // raw: [{x,y,w,h,lh,text,vertical,lines:[{x,y,w,h}]}] ピクセル座標(canvas 基準)
-  const near = mergeBlocks(raw.map((b) => ({ ...b, text: cleanText(b.text, msg.cjk) })).filter((b) => isMeaningful(b.text)), msg.cjk);
+  const clean = raw.flatMap(splitFar).map((b) => ({ ...b, text: cleanText(b.text, msg.cjk) }));
+  const near = mergeBlocks(clean.filter((b) => isMeaningful(b.text)), msg.cjk);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const W = canvas.width, H = canvas.height;
   const finder = new BubbleFinder(ctx, W, H);
-  const merged = await groupByBubble(finder, ctx, near, msg.engine === 'vision' ? null : msg.tessLang, msg.cjk);
+  const vision = msg.engine === 'vision';
+  const merged = await groupByBubble(finder, ctx, near,
+    vision ? visionReader(finder, ctx, msg.askVision) : tessReader(finder, ctx, msg.tessLang, msg.cjk),
+    { cjk: msg.cjk, strict: vision, ignore: vision ? clean.filter((b) => b.text && !isMeaningful(b.text)) : [] });
   const norm = (r) => ({ x: r.x / W, y: r.y / H, w: r.w / W, h: r.h / H });
   const blocks = merged.map((b) => {
     if (b.region) {
@@ -117,6 +121,43 @@ async function getTessWorker(lang) {
   return tessWorker;
 }
 
+// 横に並んだ 2 つの吹き出しを、Tesseract が 1 つの段落(行がつながったもの)として返すことがある。
+// 行の中に行の高さの 2.5 倍を超える空きがあれば、そこで左右に分ける
+function splitColumns(para) {
+  const lines = para.lines || [];
+  if (para.bbox.y1 - para.bbox.y0 > (para.bbox.x1 - para.bbox.x0) * 1.4) return [para]; // 縦書き
+  const boxAll = (list) => ({
+    x0: Math.min(...list.map((o) => o.bbox.x0)), y0: Math.min(...list.map((o) => o.bbox.y0)),
+    x1: Math.max(...list.map((o) => o.bbox.x1)), y1: Math.max(...list.map((o) => o.bbox.y1)),
+  });
+  const pieces = [];
+  let split = false;
+  for (const l of lines) {
+    // 空きに紛れた絵のごみ(確信度の低い語)は、つなぎ目と見なさない
+    const words = (l.words || []).filter((w) => w.confidence >= 40 && w.text.trim()).sort((p, q) => p.bbox.x0 - q.bbox.x0);
+    if (!words.length) continue;
+    const gap = median(words.map((w) => w.bbox.y1 - w.bbox.y0)) * 2.5;
+    let cur = [words[0]];
+    for (const w of words.slice(1)) {
+      if (w.bbox.x0 - Math.max(...cur.map((c) => c.bbox.x1)) > gap) { pieces.push(cur); cur = []; split = true; }
+      cur.push(w);
+    }
+    pieces.push(cur);
+  }
+  if (!split) return [para];
+  // 横の範囲が重なる行どうしを、同じ段落にまとめる
+  const cols = [];
+  for (const words of pieces) {
+    const line = { words, bbox: boxAll(words) };
+    const hits = cols.filter((c) => c.some((o) => o.bbox.x0 < line.bbox.x1 && o.bbox.x1 > line.bbox.x0));
+    // 両方の列にまたがる行があるなら、本当に 1 つの段落かもしれないので分けない
+    if (hits.length > 1) return [para];
+    if (hits.length) hits[0].push(line);
+    else cols.push([line]);
+  }
+  return cols.length > 1 ? cols.map((c) => ({ lines: c, bbox: boxAll(c) })) : [para];
+}
+
 async function ocrTesseract(canvas, lang) {
   const worker = await getTessWorker(lang);
 
@@ -136,7 +177,7 @@ async function ocrTesseract(canvas, lang) {
   const { data } = await worker.recognize(input, {}, { blocks: true, text: false, hocr: false, tsv: false });
   const out = [];
   for (const block of data.blocks || []) {
-    for (const para of block.paragraphs || []) {
+    for (const para of (block.paragraphs || []).flatMap(splitColumns)) {
       const words = (para.lines || []).flatMap((l) => l.words || []);
       const good = words.filter((w) => w.confidence >= 55 && w.text.trim());
       if (!good.length) continue;
@@ -144,7 +185,8 @@ async function ocrTesseract(canvas, lang) {
       if (conf < 60) continue;
       const bb = para.bbox;
       const w = (bb.x1 - bb.x0) / scale, h = (bb.y1 - bb.y0) / scale;
-      const vertical = h > w * 1.4 && /jpn|chi|kor/.test(tessLang);
+      const boxes = (para.lines || []).map((l) => ({ w: l.bbox.x1 - l.bbox.x0, h: l.bbox.y1 - l.bbox.y0 }));
+      const vertical = /jpn|chi|kor/.test(tessLang) && isVertical(boxes, h > w * 1.4);
       const nLines = Math.max(1, (para.lines || []).length);
       const lh = (vertical ? w : h) / nLines;
       // 段落テキスト(行ごとに連結)
@@ -153,7 +195,8 @@ async function ocrTesseract(canvas, lang) {
         .join('\n');
       const lines = (para.lines || [])
         .filter((l) => (l.words || []).some((wd) => wd.confidence >= 40 && wd.text.trim()))
-        .map((l) => ({ x: l.bbox.x0 / scale, y: l.bbox.y0 / scale, w: (l.bbox.x1 - l.bbox.x0) / scale, h: (l.bbox.y1 - l.bbox.y0) / scale }));
+        .map((l) => ({ x: l.bbox.x0 / scale, y: l.bbox.y0 / scale, w: (l.bbox.x1 - l.bbox.x0) / scale, h: (l.bbox.y1 - l.bbox.y0) / scale,
+          text: (l.words || []).filter((wd) => wd.confidence >= 40).map((wd) => wd.text).join(' ') }));
       out.push({ x: bb.x0 / scale, y: bb.y0 / scale, w, h, lh, text, vertical, lines });
     }
   }
@@ -324,10 +367,16 @@ function parseVision(json) {
           cur.w = x1 - cur.x; cur.h = y1 - cur.y;
         }
       };
-      const endLine = () => { if (cur) lines.push(cur); cur = null; };
+      let from = 0; // 現在の行の、text の中での始まり
+      const endLine = () => { if (cur) lines.push({ ...cur, text: text.slice(from).trim() }); cur = null; from = text.length; };
       for (const p of block.paragraphs || []) {
         for (const w of p.words || []) {
           for (const sym of w.symbols || []) {
+            // 同じ行の中で大きく離れていたら、隣の吹き出しの文かもしれないので行を分ける
+            if (cur && sym.boundingBox) {
+              const r = polyRect(sym.boundingBox), gap = Math.max(r.x - cur.x - cur.w, r.y - cur.y - cur.h);
+              if (gap > Math.max(r.w, r.h, Math.min(cur.w, cur.h)) * 2.5) { text += '\n'; endLine(); }
+            }
             text += sym.text;
             if (sym.boundingBox) addBox(sym.boundingBox);
             const br = sym.property?.detectedBreak?.type;
@@ -341,12 +390,18 @@ function parseVision(json) {
       }
       const { x, y, w, h } = polyRect(block.boundingBox);
       const cjk = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(text);
-      const vertical = cjk && h > w * 1.2;
+      const vertical = cjk && isVertical(lines, h > w * 1.2);
       const nLines = Math.max(1, lines.length);
       out.push({ x, y, w, h, lh: (vertical ? w : h) / nLines, text, vertical, lines });
     }
   }
   return out;
+}
+
+// 縦書きか。行(列)の形の多数決で決め、1 文字だけの行しかないなど決まらないときは全体の形で決める
+function isVertical(lines, fallback) {
+  const n = lines.reduce((s, l) => s + (l.h > l.w * 1.4 ? l.h : l.w > l.h * 1.4 ? -l.w : 0), 0);
+  return n ? n > 0 : fallback;
 }
 
 function polyRect(bp) {
