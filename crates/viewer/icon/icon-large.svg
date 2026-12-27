@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- 48px 以上で使う絵。字は書体に頼らず線で描く -->
+  <!-- 漫画のページ -->
+  <rect x="17" y="9" width="172" height="238" rx="14" fill="#fff" stroke="#1b2440" stroke-width="10"/>
+  <g fill="#c9d5ee" stroke="#1b2440" stroke-width="7" stroke-linejoin="round">
+    <path d="M37 29H105L91 91H37Z"/>
+    <path d="M120 29H169V91H106Z"/>
+    <path d="M37 107H169V170H37Z"/>
+    <path d="M37 186H169V227H37Z"/>
+  </g>
+  <!-- 吹き出し（Chrome 拡張機能のアイコンと同じ色と形） -->
+  <path id="b" d="M156 74C207 74 246 103 246 141S207 208 156 208C146 208 137 207 128 205C116 218 100 226 80 229C89 218 94 206 94 191C76 179 66 161 66 141C66 103 105 74 156 74Z" fill="#2a6df4" stroke="#fff" stroke-width="20" stroke-linejoin="round" paint-order="stroke"/>
+  <g fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M92 171L116 111L140 171M101 152H131"/>
+    <path d="M188 104V117M156 121H220M206 122C200 146 184 164 157 173M170 122C176 146 192 164 219 173"/>
+  </g>
+</svg>

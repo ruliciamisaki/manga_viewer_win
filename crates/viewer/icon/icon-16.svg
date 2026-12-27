@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- 16px 専用。ぼけないよう、線を画素の境目に合わせてある -->
+  <path d="M0 0H12V16H0Z" fill="#1b2440"/>
+  <path d="M1 1H11V15H1Z" fill="#fff"/>
+  <path d="M2 2H6V4H2ZM7 2H10V4H7Z" fill="#8fa6d6"/>
+  <path d="M6 3H13A4 4 0 0 1 16 7V10A4 4 0 0 1 12.500 14H7.500L4 16V13.200A4 4 0 0 1 3 10V7A4 4 0 0 1 6 3Z" fill="#2a6df4"/>
+  <path transform="translate(0 1)" d="M9 4h1v1h-1zM6 5h7v1h-7zM7 6h1v1h-1zM11 6h1v1h-1zM8 7h1v1h-1zM10 7h1v1h-1zM9 8h1v1h-1zM8 9h1v1h-1zM10 9h1v1h-1zM6 10h2v1h-2zM11 10h2v1h-2z" fill="#fff"/>
+</svg>
