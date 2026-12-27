@@ -1,6 +1,6 @@
 // 枠線で囲まれた吹き出しを画素単位で見つけ、中の文字を(認識できたかどうかによらず)すべて消す。
 // 背景が透ける半透明の吹き出しにも使える。見つからないときは ocr.js の detectBubble に任せる。
-/* global dist, median, sampleColors, cleanText, isMeaningful, CJK_RE, getTessWorker */
+/* global dist, median, sampleColors, CJK_RE, readMissed */
 
 // 枠と文字の色を「壁」とし、壁でない画素のつながりを 1 枚の画像につき色ごとに調べる
 class BubbleFinder {
@@ -90,6 +90,12 @@ class BubbleFinder {
     return { x: x0, y: y0, w, h, inside, solid, bg, holes, blocks: [] };
   }
 
+  // 範囲 r の中に、文字の範囲 b の中心があるか
+  holds(r, b) {
+    const x = Math.round(b.x + b.w / 2) - r.x, y = Math.round(b.y + b.h / 2) - r.y;
+    return x >= 0 && y >= 0 && x < r.w && y < r.h && r.inside[y * r.w + x] > 0;
+  }
+
   // 文字の範囲 b を囲む吹き出し
   find(b, colors) {
     const { W, H } = this;
@@ -97,7 +103,8 @@ class BubbleFinder {
     const bx1 = Math.min(W, Math.ceil(b.x + b.w)), by1 = Math.min(H, Math.ceil(b.y + b.h));
     const gap = dist(colors.fg, colors.bg);
     const tries = [[colors.fg, Math.min(110, gap * 0.5), true]];
-    if (!colors.busy) tries.push([colors.bg, 60, false]);
+    // 枠のない吹き出しは、周りの淡い色へつながってしまわないよう、だんだん厳しく見分ける
+    if (!colors.busy) tries.push([colors.bg, 60, false], [colors.bg, 44, false], [colors.bg, 30, false]);
     for (const t of tries) {
       const l = this.layer(...t);
       // 文字の範囲の中でいちばん多く現れるつながりを選ぶ
@@ -121,6 +128,57 @@ class BubbleFinder {
     return null;
   }
 
+  // ほかの吹き出しとつながった範囲を、間のくびれで切り、b のある側だけを返す。
+  // くびれていなければ(重なり合った吹き出しなど)そのまま返す
+  cut(r, b, blocks) {
+    const mid = (o) => [Math.round(o.x + o.w / 2) - r.x, Math.round(o.y + o.h / 2) - r.y];
+    for (const o of blocks) {
+      const [ox, oy] = mid(o);
+      if (o === b || ox < 0 || oy < 0 || ox >= r.w || oy >= r.h || !r.inside[oy * r.w + ox]) continue;
+      const gx = Math.max(b.x, o.x) - Math.min(b.x + b.w, o.x + o.w), gy = Math.max(b.y, o.y) - Math.min(b.y + b.h, o.y + o.h);
+      if (Math.max(gx, gy) <= 0) continue;
+      const rows = gy >= gx, p = rows ? 'y' : 'x', q = rows ? 'h' : 'w'; // 上下に並ぶか、左右に並ぶか
+      const size = rows ? r.h : r.w, count = new Int32Array(size);
+      for (let i = 0; i < r.w * r.h; i++) if (r.inside[i]) count[rows ? (i / r.w) | 0 : i % r.w]++;
+      const at = (t) => { const s = Math.max(0, Math.round(t[p] - r[p])); return median([...count.slice(s, Math.max(s + 1, Math.round(t[p] + t[q] - r[p])))]); };
+      const from = Math.round(Math.min(b[p] + b[q], o[p] + o[q]) - r[p]), to = Math.round(Math.max(b[p], o[p]) - r[p]);
+      let neck = Math.max(0, from);
+      for (let i = neck; i <= Math.min(size - 1, to); i++) if (count[i] < count[neck]) neck = i;
+      if (count[neck] > Math.min(at(b), at(o)) * 0.6) continue;
+      const after = b[p] > o[p], key = `${p}${neck}${after}`;
+      r.cuts = r.cuts || new Map();
+      if (!r.cuts.has(key)) r.cuts.set(key, this.part(r, (x, y) => (after ? (rows ? y : x) > neck : (rows ? y : x) < neck), b));
+      const piece = r.cuts.get(key);
+      if (!piece || !this.text(piece, r.lh)) return null;
+      piece.layer = r.layer;
+      return this.cut(piece, b, blocks);
+    }
+    return r;
+  }
+
+  // r のうち on(x, y) を満たす側で、b にいちばん多くかかるひとつながり
+  part(r, on, b) {
+    const { W } = this, { w, h, inside } = r, seen = new Uint8Array(w * h);
+    let best = null, most = 0;
+    for (let s = 0; s < w * h; s++) {
+      if (inside[s] !== 1 || seen[s] || !on(s % w, (s / w) | 0)) continue;
+      const st = [s], pix = [];
+      seen[s] = 1;
+      let x0 = W, y0 = this.H, x1 = 0, y1 = 0, hit = 0;
+      while (st.length) {
+        const i = st.pop(), x = i % w, y = (i / w) | 0, X = x + r.x, Y = y + r.y;
+        pix.push(Y * W + X);
+        if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+        if (X >= b.x && X < b.x + b.w && Y >= b.y && Y < b.y + b.h) hit++;
+        for (const [j, u, v] of [[i - 1, x - 1, y], [i + 1, x + 1, y], [i - w, x, y - 1], [i + w, x, y + 1]]) {
+          if (u >= 0 && v >= 0 && u < w && v < h && inside[j] === 1 && !seen[j] && on(u, v)) { seen[j] = 1; st.push(j); }
+        }
+      }
+      if (hit > most) { most = hit; best = [pix, x0 - 1, y0 - 1, x1 - x0 + 3, y1 - y0 + 3]; }
+    }
+    return best && this.measure(...best);
+  }
+
   // 穴のうち文字とみなすもの。絵のような大きな塊が目立つ範囲は吹き出しではない
   text(r, lh) {
     const big = (o) => o.h > lh * 3 && o.w > lh * 3;
@@ -132,26 +190,51 @@ class BubbleFinder {
     return letters;
   }
 
-  // すでに見つかった吹き出しと同じ枠の色で、文字を 1 つも読めなかった吹き出しを探す
-  others(found) {
+  // 文字を 1 つも読めなかった吹き出しを探す。すでに見つかった吹き出しと同じ枠の色のものと、
+  // plain=true なら、白地に黒い枠のもの(1 つも見つかっていなくても探せる)
+  others(found, plain) {
     const out = [];
     const { W, H } = this;
-    for (const l of new Set(found.map((r) => r.layer))) {
+    const layers = new Set(found.map((r) => r.layer));
+    if (plain) layers.add(this.layer([20, 20, 20], 110, true));
+    const used = new Set(found);
+    for (const l of layers) {
       const like = found.filter((r) => r.layer === l);
-      const lhs = like.map((r) => r.lh), lh = median(lhs);
-      const used = new Set(found);
+      const known = like.length ? like : found;
       for (let y = 4; y < H; y += 8) for (let x = 4; x < W; x += 8) {
         const i = y * W + x;
-        if (l.seen[i] || this.isWall(l, i)) continue;
-        const r = this.region(l, i);
+        if (this.isWall(l, i)) continue;
+        const r = l.seen[i] ? l.regions[l.seen[i]] : this.region(l, i);
         if (!r || used.has(r)) continue;
         used.add(r);
-        if (r.w < lh * 3 || r.h < lh * 1.5 || !like.some((o) => dist(o.bg, r.bg) < 60)) continue;
+        const alike = like.some((o) => dist(o.bg, r.bg) < 60);
+        if (!alike && !(plain && l.near && dist(r.bg, [255, 255, 255]) < 60)) continue;
+        const lh = known.length ? median(known.map((o) => o.lh)) : this.guessSize(r);
+        if (!lh || r.w < lh * 1.3 || r.h < lh * 1.3 || r.w * r.h < lh * lh * 4) continue;
         const t = this.text(r, lh);
-        if (t && t.filter((o) => o.h > lh * 0.25 && o.h < lh * 1.6).length >= 3) { r.layer = l; out.push(r); }
+        if (!t || t.filter((o) => Math.max(o.w, o.h) > lh * 0.25 && o.h < lh * 1.6 && o.w < lh * 1.6).length < 3) continue;
+        if (!plain && !this.sureText(r, lh, like)) continue;
+        r.layer = l; r.alike = alike;
+        out.push(r);
       }
     }
     return out;
+  }
+
+  // 通信してまで読み直す価値があるほど、文字らしいか(顔の目鼻や服のしわを除く)
+  sureText(r, lh, like) {
+    const { W, d } = this, cells = (list) => list.reduce((s, o) => s + o.cells.length, 0);
+    const sized = r.letters.filter((o) => Math.max(o.w, o.h) > lh * 0.4 && o.h < lh * 1.6 && o.w < lh * 1.6);
+    if (sized.length < 4 || cells(sized) < cells(r.letters) * 0.6) return false;
+    const px = sized.flatMap((o) => o.cells.filter((_, n) => n % 3 === 0)).map((i) => ((r.y + (i / r.w | 0)) * W + r.x + i % r.w) * 4);
+    const fg = [0, 1, 2].map((c) => median(px.map((k) => d[k + c])));
+    return like.some((o) => dist(o.fg, fg) < 90 && dist(o.bg, r.bg) < 40);
+  }
+
+  // 中の塊の大きさから、文字の大きさを見積もる(かなや漢字は画ごとに離れるので、大きめの塊を見る)
+  guessSize(r) {
+    const s = r.holes.map((o) => Math.max(o.w, o.h)).filter((v) => v >= 6).sort((a, b) => a - b);
+    return s.length >= 3 ? s[Math.floor(s.length * 0.8)] : 0;
   }
 
   // 文字だけを黒、ほかを白にした画像(読み直し用)
@@ -240,13 +323,14 @@ class BubbleFinder {
 
   // 吹き出しの内側に収まる最大の矩形(しっぽや丸みを避ける)
   rect(r) {
+    const inside = r.room || r.inside;
     const s = Math.max(1, Math.ceil(Math.max(r.w, r.h) / 300));
     const gw = Math.floor(r.w / s), gh = Math.floor(r.h / s), hist = new Int32Array(gw);
     let best = { area: 0 };
     for (let y = 0; y < gh; y++) {
       const st = [];
       for (let x = 0; x <= gw; x++) {
-        if (x < gw) hist[x] = r.inside[y * s * r.w + x * s] ? hist[x] + 1 : 0;
+        if (x < gw) hist[x] = inside[y * s * r.w + x * s] ? hist[x] + 1 : 0;
         const hgt = x < gw ? hist[x] : 0;
         let start = x;
         while (st.length && st[st.length - 1][1] >= hgt) {
@@ -264,13 +348,14 @@ class BubbleFinder {
 
 // 吹き出しの各高さで、中心から左右へ均等に使える幅
 function shapeOf(r, cx) {
+  const inside = r.room || r.inside;
   const rows = Math.min(120, r.h), half = [];
   const x = Math.round(cx - r.x);
   for (let n = 0; n < rows; n++) {
     let least = Infinity;
     for (let y = Math.floor(n * r.h / rows); y < Math.floor((n + 1) * r.h / rows); y++) {
       let k = -1;
-      while (x - k - 1 >= 0 && x + k + 1 < r.w && r.inside[y * r.w + x - k - 1] && r.inside[y * r.w + x + k + 1]) k++;
+      while (x - k - 1 >= 0 && x + k + 1 < r.w && inside[y * r.w + x - k - 1] && inside[y * r.w + x + k + 1]) k++;
       least = Math.min(least, Math.max(0, k));
     }
     half.push(least);
@@ -284,12 +369,16 @@ const boxOf = (list) => {
 };
 
 // 認識した文字を吹き出しごとにまとめる。戻り値の block.region が吹き出し。
-// tessLang があれば、読み残しのある吹き出しを Tesseract で読み直す
-async function groupByBubble(finder, ctx, blocks, tessLang, cjk) {
+// 読み残しは read(reread.js の tessReader か visionReader)で読み直す
+async function groupByBubble(finder, ctx, blocks, read, opts) {
+  const { cjk } = opts;
   const { W, H } = finder, out = [], found = [];
   for (const b of blocks) {
     const colors = sampleColors(ctx, W, H, b);
-    const r = finder.find(b, colors);
+    let r = finder.find(b, colors);
+    r = r && finder.cut(r, b, blocks);
+    // 枠の色の見え方の違いで、すでに見つけた吹き出しを丸ごと含んでしまうものは使わない
+    if (r && found.some((o) => o !== r && o.blocks.some((a) => finder.holds(r, a)))) r = null;
     if (!r) { out.push(b); continue; }
     if (!r.blocks.length) found.push(r);
     r.fg = r.fg || colors.fg;
@@ -306,53 +395,6 @@ async function groupByBubble(finder, ctx, blocks, tessLang, cjk) {
     const sep = cjk && CJK_RE.test(parts[0].text) ? '' : ' ';
     out.push({ ...boxOf(r.letters), lh: median(parts.map((p) => p.lh)), text: parts.map((p) => p.text).join(sep), vertical, region: r, lines: parts.flatMap((p) => p.lines || [p]) });
   }
-  if (!tessLang) return out;
-
-  const horizontal = !/_vert/.test(tessLang) && !out.some((b) => b.vertical);
-  if (!horizontal) return out;
-  const good = found.filter((r) => !r.skip);
-  const worker = await getTessWorker(tessLang);
-  await worker.setParameters({ tessedit_pageseg_mode: '6' }); // ひとかたまりの文章
-  try {
-    for (const b of out) if (b.region && missed(b.region, b.lines) > 0.06) {
-      const again = await reread(finder, worker, b.region, cjk);
-      if (again && again.letters >= letterCount(b.text)) Object.assign(b, { text: again.text, lh: again.lh });
-    }
-    for (const r of good.length ? finder.others(good) : []) {
-      // 読めた文字と重なるもの(ほかの色で見つけた同じ吹き出しなど)は、二重に訳さない
-      const t = boxOf(r.letters);
-      if (out.some((b) => Math.min(b.x + b.w, t.x + t.w) - Math.max(b.x, t.x) > t.w * 0.2 && Math.min(b.y + b.h, t.y + t.h) - Math.max(b.y, t.y) > t.h * 0.2)) continue;
-      const got = await reread(finder, worker, r, cjk);
-      if (!got || got.letters < 3 || got.conf < 65) continue;
-      r.fg = good.find((o) => o.layer === r.layer).fg;
-      out.push({ ...boxOf(r.letters), lh: got.lh, text: got.text, vertical: false, region: r, lines: [] });
-    }
-  } finally {
-    await worker.setParameters({ tessedit_pageseg_mode: '3' });
-  }
+  await readMissed(finder, ctx, out, found.filter((r) => !r.skip), read, opts);
   return out;
-}
-
-const letterCount = (t) => (t.match(/[\p{L}\p{N}]/gu) || []).length;
-
-// 文字のうち、認識した行の外にあるものの割合
-function missed(r, lines) {
-  let all = 0, lost = 0;
-  for (const o of r.letters) {
-    const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
-    all += o.cells.length;
-    if (!lines.some((l) => cx > l.x - 2 && cx < l.x + l.w + 2 && cy > l.y - 2 && cy < l.y + l.h + 2)) lost += o.cells.length;
-  }
-  return lost / Math.max(1, all);
-}
-
-async function reread(finder, worker, r, cjk) {
-  const scale = Math.max(1, Math.min(4, 44 / r.lh));
-  const { data } = await worker.recognize(finder.letterImage(r, scale), {}, { blocks: true, text: false, hocr: false, tsv: false });
-  const lines = (data.blocks || []).flatMap((b) => b.paragraphs || []).flatMap((p) => p.lines || []);
-  const kept = lines.map((l) => ({ h: l.bbox.y1 - l.bbox.y0, words: (l.words || []).filter((w) => w.confidence >= 40 && w.text.trim()) })).filter((l) => l.words.length);
-  const text = cleanText(kept.map((l) => l.words.map((w) => w.text).join(' ')).join('\n'), cjk);
-  if (!isMeaningful(text)) return null;
-  const words = kept.flatMap((l) => l.words);
-  return { text, letters: letterCount(text), conf: words.reduce((s, w) => s + w.confidence, 0) / words.length, lh: median(kept.map((l) => l.h)) / scale };
 }

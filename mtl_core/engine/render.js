@@ -17,10 +17,9 @@ async function drawTranslation(W, H, blocks, s) {
   const verticalTarget = /^(JA|ZH-HANT)$/.test(s.targetLang);
   const rgba = (col, a = 1) => `rgba(${col[0]},${col[1]},${col[2]},${a})`;
 
+  // 1) 元の文字を消す(行ごと)。先にすべて消す(後から消すと、隣の訳文まで消してしまう)
   for (const b of blocks) {
     if (!b.translation) continue;
-    const vertical = b.vertical && verticalTarget;
-    // 1) 元の文字を消す(行ごと)
     for (const l of b.lines?.length ? b.lines : [b]) {
       if (l.patch) {
         ctx.drawImage(await loadImg(l.patch), l.px * W, l.py * H, l.pw * W, l.ph * H);
@@ -36,7 +35,11 @@ async function drawTranslation(W, H, blocks, s) {
       ctx.fill();
       ctx.restore();
     }
+  }
 
+  for (const b of blocks) {
+    if (!b.translation) continue;
+    const vertical = b.vertical && verticalTarget;
     // 2) 訳文の範囲
     let x, y, w, h, widthAt = null;
     if (b.bubble && b.shape && !vertical) {

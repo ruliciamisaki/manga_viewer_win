@@ -172,12 +172,12 @@ fn translate(engine: &Engine, shared: &Shared, ticket: &Ticket, input: &Input, s
         .map_err(|e| e.to_string())?;
     check()?;
 
+    let hint = api::SOURCE_LANGS.iter().find(|l| l.0 == s.source_lang).and_then(|l| l.3);
     let vision_response = match s.ocr_engine {
         OcrEngine::Tesseract => None,
         OcrEngine::Vision => {
             // 1 回の送信量に上限があるので JPEG で送る
             let jpg = jpeg(w, h, &rgb, 92)?;
-            let hint = api::SOURCE_LANGS.iter().find(|l| l.0 == s.source_lang).and_then(|l| l.3);
             Some(api::vision_annotate(api::VISION_ENDPOINT, &s.vision_key, &jpg, hint)?)
         }
     };
@@ -191,7 +191,15 @@ fn translate(engine: &Engine, shared: &Shared, ticket: &Ticket, input: &Input, s
         cjk: api::is_cjk(&s.source_lang),
         english: ui_text::english(),
     };
-    let found = engine.call(ticket, id, &ocr)?;
+    let mut found = engine.call(ticket, id, &ocr)?;
+    // Vision が行を読み落としたところだけを、もう一度送る。失敗しても 1 回目の結果で続ける
+    if let Some(again) = found.again.take() {
+        let vision_response = again
+            .split_once(',')
+            .and_then(|(_, b)| BASE64.decode(b).ok())
+            .and_then(|jpg| api::vision_annotate(api::VISION_ENDPOINT, &s.vision_key, &jpg, hint).ok());
+        found = engine.call(ticket, id, &Command::More { id, vision_response })?;
+    }
     let texts = found.texts.unwrap_or_default();
     let result = if texts.is_empty() {
         Ok(None)

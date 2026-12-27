@@ -18,6 +18,9 @@ pub enum Command {
         /// エラーの文を英語にするか
         english: bool,
     },
+    /// ReplyBody::again の画像を Vision に送った応答。失敗したら None
+    #[serde(rename_all = "camelCase")]
+    More { id: u64, vision_response: Option<Value> },
     Render { id: u64, translations: Vec<String>, style: Style },
     Drop { id: u64 },
     Abort,
@@ -49,6 +52,8 @@ pub struct ReplyBody {
     pub texts: Option<Vec<String>>,
     /// ocr の結果。texts と同じ順の位置。画像の幅と高さを 1000 とした [上, 左, 下, 右]
     pub areas: Option<Vec<[u32; 4]>>,
+    /// ocr の途中。Vision が行を読み落としたので、もう一度送ってほしい画像(JPEG の data URL)
+    pub again: Option<String>,
     /// render の結果(透明 PNG の data URL)
     pub png: Option<String>,
 }
@@ -61,6 +66,8 @@ mod tests {
     fn json_matches_engine_js() {
         let c = Command::Ocr { id: 1, image: "u".into(), tess_lang: Some("eng".into()), vision_response: None, cjk: false, english: true };
         assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!({"cmd":"ocr","id":1,"image":"u","tessLang":"eng","cjk":false,"english":true}));
+        let c = Command::More { id: 1, vision_response: None };
+        assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!({"cmd":"more","id":1,"visionResponse":null}));
         assert_eq!(serde_json::to_value(Command::Abort).unwrap(), serde_json::json!({"cmd":"abort"}));
         assert!(matches!(serde_json::from_str(r#"{"event":"ready"}"#).unwrap(), Reply::Event { .. }));
         assert!(matches!(serde_json::from_str(r#"{"id":3,"ok":true,"texts":["a"],"width":1}"#).unwrap(), Reply::Result(b) if b.id == 3));
