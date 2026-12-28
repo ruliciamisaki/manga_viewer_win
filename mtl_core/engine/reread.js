@@ -224,6 +224,33 @@ function applyReread(b, got, cjk) {
   insertLines(b, got.lines.filter((l) => isMeaningful(cleanText(l.text, cjk)) && lost.some((g) => holds(g, l.x + l.w / 2, l.y + l.h / 2))), cjk);
 }
 
+// 輪郭の途切れた吹き出しは、1 回目の認識では隣の吹き出しと混ざったり、縦書きが横書きとして読まれたりする。
+// 吹き出しごとに読み直した文 fresh で、枠なし(またはコマの枠だけを見つけた)の文章 blocks のうち重なる行を置き換える
+function replaceMixed(blocks, fresh, isPanel, cjk) {
+  const lap = (l, t) => Math.max(0, -between(l.x, l.w, t.x, t.w)) * Math.max(0, -between(l.y, l.h, t.y, t.h)) / Math.max(1, l.w * l.h);
+  const linesOf = (b) => (b.lines?.length ? b.lines : [b]);
+  const loose = blocks.filter((b) => !b.region || isPanel(b.region));
+  // 置き換えきれない行(片方の吹き出ししか読めなかったときなど)に重なるものは、二重に訳さないようあきらめる
+  let use = fresh.filter((f) => {
+    const old = loose.filter((b) => linesOf(b).some((l) => lap(l, f) > 0.1));
+    const mixed = old.some((b) => !!b.vertical !== f.vertical || linesOf(b).some((l) => lap(l, f) > 0.1 && lap(l, f.region) < 0.8));
+    const had = old.reduce((s, b) => s + letterCount(linesOf(b).filter((l) => lap(l, f) > 0.5).map((l) => l.text || '').join('')), 0);
+    return mixed || letterCount(f.text) >= had;
+  });
+  const covered = (l) => use.reduce((s, f) => s + lap(l, f.region), 0);
+  for (let n = -1; n !== use.length;) {
+    n = use.length;
+    use = use.filter((f) => !loose.some((b) => linesOf(b).some((l) => lap(l, f) > 0.1 && covered(l) < 0.5)));
+  }
+  for (const b of loose) {
+    const rest = linesOf(b).filter((l) => covered(l) < 0.5);
+    if (rest.length === linesOf(b).length) continue;
+    const text = cleanText(rest.map((l) => l.text || '').join('\n'), cjk);
+    blocks.splice(blocks.indexOf(b), 1, ...(isMeaningful(text) ? [{ ...b, ...boxOf(rest), lines: rest, text }] : []));
+  }
+  blocks.push(...use);
+}
+
 /**
  * blocks(吹き出しごとにまとめた後)の読み落としを read で読み直し、足りない行・吹き出しを足す。
  * read: tessReader か visionReader の戻り値。 strict: 通信のたびに料金がかかるので、行ごと抜けたときだけ読み直す
@@ -232,10 +259,16 @@ function applyReread(b, got, cjk) {
 async function readMissed(finder, ctx, blocks, found, read, { cjk, strict, ignore = [] }) {
   const { W, H } = finder;
   const covers = (list, t) => list.some((b) => Math.min(b.x + b.w, t.x + t.w) - Math.max(b.x, t.x) > t.w * 0.2 && Math.min(b.y + b.h, t.y + t.h) - Math.max(b.y, t.y) > t.h * 0.2);
+  const missing = finder.others(found, !strict), closed = missing.filter((r) => r.layer.reach);
+  // 途切れた吹き出しがいくつも入っている、ずっと広い所は、吹き出しではなくコマの枠
+  const isPanel = (p) => {
+    const area = p.layer?.reach ? 0 : closed.filter((r) => holds(p, r.x + r.w / 2, r.y + r.h / 2)).reduce((sum, r) => sum + r.solid, 0);
+    return area > 0 && area < p.solid * 0.5;
+  };
   const jobs = [];
   for (const b of blocks) {
     if (b.region) {
-      if (!b.lines.length) continue;
+      if (isPanel(b.region) || !b.lines.length) continue;
       if (unreadLines(b.region, b.lines, b.vertical).length || (!strict && missed(b.region, b.lines) > 0.06)) jobs.push({ b, region: b.region, em: spanOf(b.lines) });
       continue;
     }
@@ -244,11 +277,14 @@ async function readMissed(finder, ctx, blocks, found, read, { cjk, strict, ignor
     const em = spanOf(b.lines), e = em * 0.8;
     jobs.push({ b, gaps, em, rect: { x: b.x - e, y: b.y - e, w: b.w + e * 2, h: b.h + e * 2 } });
   }
-  for (const r of finder.others(found, !strict)) {
+  for (const r of missing) {
+    if (isPanel(r)) continue;
     const t = boxOf(r.letters);
-    // 読めた文字と重なるもの(ほかの色で見つけた同じ吹き出しなど)は、二重に訳さない
-    if (!covers(blocks, t) && !covers(ignore, t) && !covers(jobs.filter((j) => !j.b).map((j) => boxOf(j.region.letters)), t)) jobs.push({ region: r, em: r.lh });
+    // 読めた文字と重なるもの(ほかの色で見つけた同じ吹き出しなど)は、二重に訳さない。
+    // 輪郭の途切れた吹き出しだけは、枠なしやコマごとで読めた文章と重なっても読み直す(replaceMixed)
+    if (!covers(r.layer.reach ? blocks.filter((b) => b.region && !isPanel(b.region)) : blocks, t) && !covers(ignore, t) && !covers(jobs.filter((j) => !j.b).map((j) => boxOf(j.region.letters)), t)) jobs.push({ region: r, em: r.lh });
   }
+  const fresh = [];
   if (jobs.length) {
     let results = [];
     try {
@@ -268,8 +304,9 @@ async function readMissed(finder, ctx, blocks, found, read, { cjk, strict, ignor
       const text = cleanText(got.lines.map((l) => l.text).join('\n'), cjk);
       if (!isMeaningful(text) || letterCount(text) < (cjk ? 2 : 3) || got.conf < (region.alike ? 65 : 75)) return;
       if (!region.fg) region.fg = found.find((o) => o.layer === region.layer)?.fg || region.layer.color;
-      blocks.push({ ...boxOf(region.letters), lh: spanOf(got.lines), text, vertical: got.vertical, region, lines: got.lines });
+      (region.layer.reach ? fresh : blocks).push({ ...boxOf(region.letters), lh: spanOf(got.lines), text, vertical: got.vertical, region, lines: got.lines });
     });
+    replaceMixed(blocks, fresh, isPanel, cjk);
   }
   // それでも読めなかった行
   for (const b of [...blocks]) {

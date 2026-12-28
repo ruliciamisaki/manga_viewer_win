@@ -20,7 +20,51 @@ class BubbleFinder {
     return l;
   }
 
+  // 白い所をたどる層。枠線の切れ目を reach の 2 倍の幅までふさいで調べるので、輪郭の途切れた吹き出しも囲まれて見える
+  closedLayer() {
+    if (this.closed) return this.closed;
+    const { W, H } = this, white = [255, 255, 255];
+    const l = { color: white, tol: 60, near: false, reach: Math.max(4, Math.round(Math.min(W, H) / 90)), seen: new Int32Array(W * H), regions: [null] };
+    const wall = new Uint8Array(W * H), thick = new Uint8Array(W * H), small = Math.min(W, H) * 0.06;
+    for (let i = 0; i < W * H; i++) if (this.isWall(l, i)) wall[i] = 1;
+    // 太らせるのは大きな線だけ。文字や網点まで太らせると、行の間がふさがってしまう
+    let edge = [];
+    for (let s = 0; s < W * H; s++) {
+      if (wall[s] !== 1) continue;
+      const cells = [s];
+      let x0 = W, x1 = 0, y0 = H, y1 = 0;
+      wall[s] = 2;
+      for (let n = 0; n < cells.length; n++) {
+        const i = cells[n], x = i % W, y = (i / W) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let v = Math.max(0, y - 1); v <= Math.min(H - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(W - 1, x + 1); u++) {
+          const j = v * W + u;
+          if (wall[j] === 1) { wall[j] = 2; cells.push(j); }
+        }
+      }
+      if (x1 - x0 < small && y1 - y0 < small) continue;
+      for (const i of cells) { thick[i] = 1; edge.push(i); }
+    }
+    for (let n = 0; n < l.reach; n++) edge = this.spread(edge, (j) => !thick[j] && (thick[j] = 1));
+    l.wall = wall; l.thick = thick;
+    return (this.closed = l);
+  }
+
+  // edge の上下左右の隣のうち、take が受け入れたもの
+  spread(edge, take) {
+    const { W, H } = this, next = [];
+    for (const i of edge) {
+      const x = i % W;
+      if (x > 0 && take(i - 1)) next.push(i - 1);
+      if (x < W - 1 && take(i + 1)) next.push(i + 1);
+      if (i >= W && take(i - W)) next.push(i - W);
+      if (i < W * (H - 1) && take(i + W)) next.push(i + W);
+    }
+    return next;
+  }
+
   isWall(l, i) {
+    if (l.thick) return !!(l.thick[i] || l.wall[i]);
     const { d } = this, c = l.color, k = i * 4;
     return ((d[k] - c[0]) ** 2 + (d[k + 1] - c[1]) ** 2 + (d[k + 2] - c[2]) ** 2 < l.tol ** 2) === l.near;
   }
@@ -41,6 +85,19 @@ class BubbleFinder {
       for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1]) {
         if (j >= 0 && !l.seen[j] && !this.isWall(l, j)) { l.seen[j] = id; stack.push(j); }
       }
+    }
+    if (!open && l.reach) { // 線を太らせたぶん狭くなっているので、もとの線まで広げ直す
+      const own = new Set(pix);
+      let edge = pix;
+      for (let n = 0; n < l.reach; n++) {
+        edge = this.spread(edge, (j) => !l.wall[j] && !own.has(j) && own.add(j));
+        for (const i of edge) {
+          const x = i % W, y = (i / W) | 0;
+          pix.push(i);
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+      open = x0 === 0 || y0 === 0 || x1 === W - 1 || y1 === H - 1;
     }
     if (!open) l.regions[id] = this.measure(pix, x0 - 1, y0 - 1, x1 - x0 + 3, y1 - y0 + 3);
     return l.regions[id];
@@ -196,7 +253,7 @@ class BubbleFinder {
     const out = [];
     const { W, H } = this;
     const layers = new Set(found.map((r) => r.layer));
-    if (plain) layers.add(this.layer([20, 20, 20], 110, true));
+    if (plain) layers.add(this.layer([20, 20, 20], 110, true)).add(this.closedLayer());
     const used = new Set(found);
     for (const l of layers) {
       const like = found.filter((r) => r.layer === l);
@@ -208,13 +265,14 @@ class BubbleFinder {
         if (!r || used.has(r)) continue;
         used.add(r);
         const alike = like.some((o) => dist(o.bg, r.bg) < 60);
-        if (!alike && !(plain && l.near && dist(r.bg, [255, 255, 255]) < 60)) continue;
+        if (!alike && !(plain && (l.near || l.reach) && dist(r.bg, [255, 255, 255]) < 60)) continue;
         const lh = known.length ? median(known.map((o) => o.lh)) : this.guessSize(r);
         if (!lh || r.w < lh * 1.3 || r.h < lh * 1.3 || r.w * r.h < lh * lh * 4) continue;
         const t = this.text(r, lh);
         if (!t || t.filter((o) => Math.max(o.w, o.h) > lh * 0.25 && o.h < lh * 1.6 && o.w < lh * 1.6).length < 3) continue;
         if (!plain && !this.sureText(r, lh, like)) continue;
         r.layer = l; r.alike = alike;
+        if (l.reach) r.fg = this.inkOf(r, r.letters);
         out.push(r);
       }
     }
@@ -223,12 +281,18 @@ class BubbleFinder {
 
   // 通信してまで読み直す価値があるほど、文字らしいか(顔の目鼻や服のしわを除く)
   sureText(r, lh, like) {
-    const { W, d } = this, cells = (list) => list.reduce((s, o) => s + o.cells.length, 0);
+    const cells = (list) => list.reduce((s, o) => s + o.cells.length, 0);
     const sized = r.letters.filter((o) => Math.max(o.w, o.h) > lh * 0.4 && o.h < lh * 1.6 && o.w < lh * 1.6);
     if (sized.length < 4 || cells(sized) < cells(r.letters) * 0.6) return false;
-    const px = sized.flatMap((o) => o.cells.filter((_, n) => n % 3 === 0)).map((i) => ((r.y + (i / r.w | 0)) * W + r.x + i % r.w) * 4);
-    const fg = [0, 1, 2].map((c) => median(px.map((k) => d[k + c])));
+    const fg = this.inkOf(r, sized);
     return like.some((o) => dist(o.fg, fg) < 90 && dist(o.bg, r.bg) < 40);
+  }
+
+  // 文字の色
+  inkOf(r, letters) {
+    const { W, d } = this;
+    const px = letters.flatMap((o) => o.cells.filter((_, n) => n % 3 === 0)).map((i) => ((r.y + (i / r.w | 0)) * W + r.x + i % r.w) * 4);
+    return [0, 1, 2].map((c) => median(px.map((k) => d[k + c])));
   }
 
   // 中の塊の大きさから、文字の大きさを見積もる(かなや漢字は画ごとに離れるので、大きめの塊を見る)
