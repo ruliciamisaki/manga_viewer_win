@@ -87,6 +87,18 @@ const res = await pg.evaluate(async () => {
     for (let n = 3; n < d.length; n += 4) if (d[n]) ys.push(Math.floor(n / 2800));
     marks.push([Math.min(...ys), Math.max(...ys)]);
   }
+  // 輪郭が途切れた吹き出しの縦書きも、吹き出しごとに読む(背景も白いコマの中)
+  c.width = 1200; c.height = 700;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 1200, 700);
+  g.strokeStyle = '#111'; g.lineWidth = 4; g.strokeRect(20, 20, 1160, 600);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const [x, rows] of [[320, ['お弁当は', '持ってきて', 'くれましたか']], [880, ['はい、', '魚も入れて', 'おきました']]]) {
+    g.beginPath(); g.ellipse(x, 300, 240, 190, 0, 0, 7); g.stroke();
+    g.fillStyle = '#fff'; g.fillRect(x - 6, 100, 12, 20); g.fillRect(x - 250, 294, 20, 12);
+    g.fillStyle = '#111'; g.font = 'bold 36px sans-serif';
+    rows.forEach((t, i) => [...t].forEach((ch, k) => g.fillText(ch, x + (1 - i) * 56 + (ch === '、' ? 22 : 0), 200 + k * 40 - (ch === '、' ? 22 : 0))));
+  }
+  const broken = await H({ id: 10, cmd: 'ocr', image: c.toDataURL(), tessLang: 'jpn+jpn_vert', cjk: true });
   const visErr = await H({ id: 5, cmd: 'ocr', image, visionResponse: { error: { message: 'bad key' } } });
   // 半透明の吹き出し(枠も文字も白)。行の端が欠けて認識されても、中の文字はすべて消え、訳文は中央に収まる
   c.width = 700; c.height = 400;
@@ -122,7 +134,7 @@ const res = await pg.evaluate(async () => {
   // 語の途中で折り返さない
   g.font = '700 20px sans-serif';
   const wrapped = fitText(g, '二人ともどこにいるの？', 150, 100, false, 26, (px) => `700 ${px}px sans-serif`, 6).lines;
-  return { left, center: (l + rr) / 2, width: rr - l, semiPng, wrapped, image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr, lost, two: two.texts, marks };
+  return { left, center: (l + rr) / 2, width: rr - l, semiPng, wrapped, image, ocr, png: ren.png, ab, abortMs, again: again.texts, vis: vis.texts, visErr, lost, two: two.texts, marks, broken: broken.texts };
 });
 await br.close(); srv.close();
 const save = (n, u) => fs.writeFileSync(path.join(out, n), Buffer.from(u.split(',')[1], 'base64'));
@@ -137,6 +149,8 @@ assert.deepEqual(res.vis, ['HEY']); assert.match(res.visErr.error, /bad key/);
 console.log(res.lost, res.two, res.marks);
 assert.deepEqual(res.two, ['WE ARE ALL FEELING KINDS OF THINGS', 'WHAT DO YOU MEAN']);
 assert(res.marks[0][1] < 185 && res.marks[1][0] > 185, '訳文は自分の吹き出しの中に描く');
+console.log(res.broken);
+assert.deepEqual([...res.broken].sort(), ['お弁当は持ってきてくれましたか', 'はい、魚も入れておきました'], '輪郭の途切れた吹き出しも読む');
 assert(res.lost.every((l) => l.again));
 assert.deepEqual(res.lost[0].texts, ['WHERE DO YOU THINK YOU ARE']);
 assert(res.lost[0].touched > 0, '読み直せた行は消す');
